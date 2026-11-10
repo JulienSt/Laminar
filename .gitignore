@@ -27,3 +27,6 @@ website/i18n/*
 
 websiteJS/package-lock.json
 websiteJS/dist/
+
+# Local scratch data, probe logs and test temp files of agent sessions
+.tmp/
