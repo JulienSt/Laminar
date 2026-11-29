@@ -55,7 +55,7 @@ lazy val laminar = project.in(file("."))
       ))
     },
 
-    scalacOptions += pointScalaJsSourceMapsToGithub("raquo/Laminar").value,
+    scalacOptions ++= Seq(pointScalaJsSourceMapsToGithub("raquo/Laminar").value).filter(_.nonEmpty),
 
     //  We do have the stub defined in Airstream, but it throws deprecation errors in Laminar for some reason as if
     //  the unused value is in fact used, but that doesn't seem right.
