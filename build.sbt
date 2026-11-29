@@ -30,9 +30,9 @@ SettingKey[Seq[File]]("ide-excluded-directories").withRank(KeyRanks.Invisible) :
 
 lazy val laminar = project.in(file("."))
   .enablePlugins(ScalaJSPlugin)
+  .dependsOn(ProjectRef(file("../airstream"), "airstreamJS"))
   .settings(
     libraryDependencies ++= Seq(
-      "com.raquo" %%% "airstream" % Versions.Airstream,
       // "com.raquo" %%% "domtypes" % Versions.ScalaDomTypes, #Note this is a compile-time dependency. See `project/build.sbt`
       "com.raquo" %%% "ew" % Versions.Ew,
       "com.raquo" %%% "domtestutils" % Versions.ScalaDomTestUtils % Test,

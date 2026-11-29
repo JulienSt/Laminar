@@ -6,8 +6,6 @@ object Versions {
 
   // -- Dependencies --
 
-  val Airstream = "18.0.0-M5-SNAPSHOT"
-
   val Ew = "0.3.1"
 
   // Note: Scala DOM Types is a compile-time dependency now,
