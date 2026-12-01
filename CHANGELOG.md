@@ -8,6 +8,10 @@
 * A custom element that moves itself in its connected callback is mounted only if it still
   occupies the position it was inserted at. Otherwise it also leaves its previous Laminar parent.
 * If a mount callback throws, the subscriptions started before it are released again.
+* `DomApi.removeChild` checks the native parent again after the unmount callback. A child the callback
+  moved away stays where it is and loses its old Laminar parent; a child whose callback throws is
+  still removed before the failure is passed on.
+* `MathMlTag.jsTagName` is the lower-case name the browser reports for MathML elements.
 
 ## Before v0.11.0
 

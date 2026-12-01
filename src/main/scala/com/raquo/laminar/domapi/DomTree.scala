@@ -76,12 +76,17 @@ trait DomTree {
   ): Boolean = {
     var removed = false
     if (child.ref.parentNode == parent.ref) {
-      child.willSetParent(None)
-      val maybeDomError = raw.removeChild(parent = parent.ref, child = child.ref)
-      maybeDomError.foreach(maybeReportDomError)
-      removed = maybeDomError.isEmpty
-      if (removed) {
-        child.setParent(None)
+      // The unmount callback may move the child away, or throw. The child leaves this parent either way.
+      try child.willSetParent(None)
+      finally {
+        if (child.ref.parentNode == parent.ref) {
+          val maybeDomError = raw.removeChild(parent = parent.ref, child = child.ref)
+          maybeDomError.foreach(maybeReportDomError)
+        }
+        removed = child.ref.parentNode != parent.ref
+        if (removed && child.maybeParent.contains(parent)) {
+          child.setParent(None)
+        }
       }
     }
     removed

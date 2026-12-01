@@ -15,7 +15,8 @@ class MathMlTag(
     element
   }
 
-  override def jsTagName: String = name.toUpperCase
+  // Only HTML elements report an upper-case tagName.
+  override def jsTagName: String = name
 
   /** Create a Scala DOM Builder element from this Tag */
   protected def build(): ReactiveMathMlElement = new ReactiveMathMlElement(this, DomApi.createMathMlElement(this))
