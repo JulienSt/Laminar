@@ -11,6 +11,7 @@ import com.raquo.laminar.tags.Tag
 import org.scalajs.dom
 
 import scala.scalajs.js
+import scala.util.Using
 import scala.scalajs.js.|
 
 trait ReactiveElement[+Ref <: dom.Element]
@@ -23,7 +24,23 @@ with ParentNode[Ref] {
     * In terms of memory management it's ok because a detached node will not have any active subscriptions here.
     */
   private val pilotSubscription: TransferableSubscription = new TransferableSubscription(
-    activate = dynamicOwner.activate,
+    activate = () => {
+      val parent = maybeParent
+      val alreadyActive = dynamicOwner.isActive
+      try dynamicOwner.activate()
+      catch {
+        case failure: Throwable =>
+          // A subscription that failed to start leaves the ones before it running. Release them, keep the original failure.
+          Using.resource(failure)(cause => throw cause)(using _ => {
+            if (!alreadyActive && dynamicOwner.isActive && maybeParent == parent) {
+              try dynamicOwner.deactivate()
+              finally parent.foreach { original =>
+                if (maybeParent.contains(original) && (ref.parentNode ne original.ref)) setParent(None)
+              }
+            }
+          })
+      }
+    },
     deactivate = dynamicOwner.deactivate
   )
 
