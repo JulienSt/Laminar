@@ -254,12 +254,14 @@ trait DomTags {
     node: dom.Node,
     clue: String = "Error"
   ): Ref = {
-    val elementTypeMatches = (node, tag) match {
-      case (_: dom.html.Element, _: HtmlTag[?]) => true
-      case (_: dom.svg.Element, _: SvgTag[?]) => true
-      // #Note: We match on the namespace instead of `dom.MathMLElement` because
-      //  the MathMLElement class does not exist in JSDOM.
-      case (n: dom.Element, _: MathMlTag) if n.namespaceURI == mathmlNamespaceUri => true
+    // An element of another window's document is not an instance of this window's classes, not even of `Element`.
+    // Its node type and namespace still say what it is.
+    val isElement = node.nodeType == dom.Node.ELEMENT_NODE
+    val namespace = if (isElement) node.asInstanceOf[dom.Element].namespaceURI else null
+    val elementTypeMatches = tag match {
+      case _: HtmlTag[?] => isElement && namespace == "http://www.w3.org/1999/xhtml"
+      case _: SvgTag[?] => isElement && namespace == svgNamespaceUri
+      case _: MathMlTag => isElement && namespace == mathmlNamespaceUri
       case _ => false
     }
     lazy val expectedElementTypeDesc = {
@@ -283,16 +285,16 @@ trait DomTags {
         case n => s"Unknown node `${n.toString.take(20)}`"
       }
     }
-    node match {
-      case element: dom.Element if elementTypeMatches =>
-        val tagNameMatches = tag.name.ew.toLowerCase() != element.tagName.ew.toLowerCase()
-        if (tagNameMatches) {
-          throw new Exception(s"$clue: expected $expectedElementTypeDesc, got different tag name: `$actualNodeTypeDesc`")
-        } else {
-          node.asInstanceOf[Ref]
-        }
-      case _ =>
-        throw new Exception(s"$clue: expected $expectedElementTypeDesc, got different node type: `$actualNodeTypeDesc`")
+    if (elementTypeMatches) {
+      val element = node.asInstanceOf[dom.Element]
+      val tagNameDiffers = tag.name.ew.toLowerCase() != element.tagName.ew.toLowerCase()
+      if (tagNameDiffers) {
+        throw new Exception(s"$clue: expected $expectedElementTypeDesc, got different tag name: `$actualNodeTypeDesc`")
+      } else {
+        node.asInstanceOf[Ref]
+      }
+    } else {
+      throw new Exception(s"$clue: expected $expectedElementTypeDesc, got different node type: `$actualNodeTypeDesc`")
     }
   }
 
