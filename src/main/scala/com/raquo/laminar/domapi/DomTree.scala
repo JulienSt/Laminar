@@ -102,11 +102,7 @@ trait DomTree {
       referenceChild = referenceChildRef
     )
     maybeDomError.foreach(maybeReportDomError)
-    val inserted = maybeDomError.isEmpty
-    if (inserted) {
-      newChild.setParent(nextParent)
-    }
-    inserted
+    maybeDomError.isEmpty && attachInsertedChild(parent, newChild)(newChild.ref.nextSibling == referenceChildRef)
   }
 
   def insertChildAfter(
@@ -124,11 +120,7 @@ trait DomTree {
       referenceChild = referenceChildRef
     )
     maybeDomError.foreach(maybeReportDomError)
-    val inserted = maybeDomError.isEmpty
-    if (inserted) {
-      newChild.setParent(nextParent)
-    }
-    inserted
+    maybeDomError.isEmpty && attachInsertedChild(parent, newChild)(referenceChildRef.nextSibling == newChild.ref)
   }
 
   /** Note: this method can also be used to move children,
@@ -183,25 +175,51 @@ trait DomTree {
     if (oldChild ne newChild) {
       if (oldChild.maybeParent.contains(parent)) {
         val newChildNextParent = Some(parent)
+        val incomingParent = newChild.ref.parentNode
+        val before = oldChild.ref.previousSibling
 
         oldChild.willSetParent(None)
-        newChild.willSetParent(newChildNextParent)
-        newChild.applySlot(parent, slotName)
+        // The outgoing child's unmount callback may have given the incoming child to another parent.
+        val transferred = newChild.ref.parentNode != incomingParent
+        if (!transferred) {
+          newChild.willSetParent(newChildNextParent)
+          newChild.applySlot(parent, slotName)
+        }
 
-        val maybeDomError = raw.replaceChild(
-          parent = parent.ref,
-          newChild = newChild.ref,
-          oldChild = oldChild.ref
-        )
+        val maybeDomError = if (transferred) {
+          raw.removeChild(parent = parent.ref, child = oldChild.ref)
+        } else {
+          raw.replaceChild(
+            parent = parent.ref,
+            newChild = newChild.ref,
+            oldChild = oldChild.ref
+          )
+        }
         maybeDomError.foreach(maybeReportDomError)
-        replaced = maybeDomError.isEmpty
 
-        if (replaced) {
+        if (maybeDomError.isEmpty) {
           oldChild.setParent(None)
-          newChild.setParent(newChildNextParent)
+          replaced = !transferred && attachInsertedChild(parent, newChild)(newChild.ref.previousSibling == before)
         }
       }
     }
     replaced
+  }
+
+  /** A custom element's connected callback runs inside the native insertion and can move the child.
+    * Mount it only where it was placed. A child that left its slot also leaves its previous Laminar parent.
+    */
+  private def attachInsertedChild(parent: ParentNode.Base, child: ChildNode.Base)(inPosition: => Boolean): Boolean = {
+    val attached = child.ref.parentNode == parent.ref && inPosition
+    if (attached) {
+      child.setParent(Some(parent))
+    } else {
+      child.maybeParent.filter(_.ref != child.ref.parentNode).foreach { previous =>
+        child.willSetParent(None)
+        // An unmount callback can hand the child to a new owner, who then keeps it.
+        if (child.maybeParent.contains(previous) && previous.ref != child.ref.parentNode) child.setParent(None)
+      }
+    }
+    attached
   }
 }
