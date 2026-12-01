@@ -1,4 +1,15 @@
-# Changelog (pre-v0.11.0)
+# Changelog
+
+## Unreleased (fork)
+
+* Laminar builds against the sibling Airstream fork.
+* When the outgoing child's unmount callback gives the incoming child to another parent,
+  `child <--` leaves it there and only removes the outgoing child.
+* A custom element that moves itself in its connected callback is mounted only if it still
+  occupies the position it was inserted at. Otherwise it also leaves its previous Laminar parent.
+* If a mount callback throws, the subscriptions started before it are released again.
+
+## Before v0.11.0
 
 Breaking changes in **bold**.
 
