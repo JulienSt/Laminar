@@ -347,7 +347,7 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     val e = tracker.createSpan("e", tracker.text("e", label.signal))
     var moved = false
     lazy val inserter: Inserter = child <-- EventStream.fromCustomSource[Span](
-      start = (fireValue, _, _, _) => fireValue(e),
+      start = (fireValue, _, _, _) => { tracker.logRaw("source-start"); fireValue(e) },
       stop = _ => if (!moved) { moved = true; target.amend(inserter) }
     )
     val items = Var(List(inserter))
@@ -361,6 +361,7 @@ class MoveDuringLifecycleSpec extends UnitSpec {
       label.set("b")
 
       tracker.assertEvents(
+        _.rawEvent("source-start"), // the inserter runs again where the group went
         _.textUpdated("e", "b")
       )
       errors.toList shouldBe Nil
