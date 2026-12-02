@@ -164,4 +164,49 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     ReactiveElement.isActive(e) shouldBe false
     tracker.clear()
   }
+
+  it("an element moved into an unmounted parent by its own unmount callback stays unmounted until that parent mounts") {
+    val tracker = createEventTracker()
+    val target = div()
+    val e = tracker.createSpan("e")
+    e.amend(onUnmountCallback(_ => target.amend(e)))
+    val items = Var(List(e))
+    mount(div(children <-- items.signal))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      items.set(Nil)
+
+      tracker.assertEvents(
+        _.unmounted("e")
+      )
+      errors.toList shouldBe Nil
+    }
+    e.ref.parentNode shouldBe target.ref
+    e.maybeParent shouldBe Some(target)
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+
+    // --
+
+    unmount()
+    mount(target)
+
+    tracker.assertEvents(
+      _.mounted("e")
+    )
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    tracker.clear()
+  }
+
 }
