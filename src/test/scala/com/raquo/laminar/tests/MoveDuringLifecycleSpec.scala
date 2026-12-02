@@ -477,4 +477,113 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     )
     tracker.clear()
   }
+
+  it("a `child <--` swap whose outgoing element moves itself into an unmounted parent inserts the incoming one") {
+    val tracker = createEventTracker()
+    val target = div()
+    val e = tracker.createSpan("e")
+    e.amend(onUnmountCallback(_ => target.amend(e)))
+    val f = tracker.createSpan("f")
+    val showE = Var(true)
+    val host = div(child <-- showE.signal.map(if (_) e else f))
+    mount(div(host))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      showE.set(false)
+
+      tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("f")
+      )
+      errors.toList shouldBe Nil
+    }
+    host.ref.childNodes.length shouldBe 2 // sentinel, f
+    host.ref.lastChild shouldBe f.ref
+    f.maybeParent shouldBe Some(host)
+    e.ref.parentNode shouldBe target.ref
+    e.maybeParent shouldBe Some(target)
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+
+    // --
+
+    showE.set(true)
+
+    tracker.assertEvents(
+      _.unmounted("f"),
+      _.mounted("e")
+    )
+    host.ref.lastChild shouldBe e.ref
+    tracker.clear()
+  }
+
+  it("a `child <--` swap whose outgoing element takes itself out of the tree inserts the incoming one") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    e.amend(onUnmountCallback(node => { val _ = node.ref.parentNode.removeChild(node.ref) }))
+    val f = tracker.createSpan("f")
+    val showE = Var(true)
+    val host = div(child <-- showE.signal.map(if (_) e else f))
+    mount(div(host))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      showE.set(false)
+
+      tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("f")
+      )
+      errors.toList shouldBe Nil
+    }
+    host.ref.childNodes.length shouldBe 2 // sentinel, f
+    host.ref.lastChild shouldBe f.ref
+    e.ref.parentNode shouldBe null
+    e.maybeParent shouldBe None
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+
+    // --
+
+    showE.set(true)
+
+    tracker.assertEvents(
+      _.unmounted("f"),
+      _.mounted("e")
+    )
+    host.ref.lastChild shouldBe e.ref
+    tracker.clear()
+  }
+
+  it("a plain `child <--` swap unmounts the outgoing element, then mounts the incoming one in its place") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    val f = tracker.createSpan("f")
+    val showE = Var(true)
+    val host = div(child <-- showE.signal.map(if (_) e else f))
+    mount(div(host))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      showE.set(false)
+
+      tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("f")
+      )
+      errors.toList shouldBe Nil
+    }
+    host.ref.childNodes.length shouldBe 2 // sentinel, f
+    host.ref.lastChild shouldBe f.ref
+    e.ref.parentNode shouldBe null
+    e.maybeParent shouldBe None
+    tracker.clear()
+  }
 }
