@@ -27,8 +27,11 @@ with ParentNode[Ref] {
     activate = () => {
       val parent = maybeParent
       val alreadyActive = dynamicOwner.isActive
-      try dynamicOwner.activate()
-      catch {
+      try {
+        dynamicOwner.activate()
+        // Requested during the owner's own deactivation, it runs once that has completed.
+        isActivationDeferred = alreadyActive
+      } catch {
         case failure: Throwable =>
           // A subscription that failed to start leaves the ones before it running. Release them, keep the original failure.
           Using.resource(failure)(cause => throw cause)(using _ => {
@@ -41,8 +44,28 @@ with ParentNode[Ref] {
           })
       }
     },
-    deactivate = dynamicOwner.deactivate
+    deactivate = () => {
+      if (isActivationReleased) {
+        isActivationReleased = false
+      } else {
+        try dynamicOwner.deactivate()
+        catch {
+          case failure: Throwable if isActivationDeferred && !dynamicOwner.isActive =>
+            // The deferred activation failed and the owner released it: nothing is left to
+            // deactivate. As after a failed activation, a node moved away leaves its parent.
+            isActivationReleased = true
+            maybeParent.foreach { parent => if (ref.parentNode ne parent.ref) setParent(None) }
+            throw failure
+        } finally isActivationDeferred = false
+      }
+    }
   )
+
+  /** Set while an activation requested during the owner's deactivation waits for it to complete. */
+  private var isActivationDeferred = false
+
+  /** Set when that deferred activation failed; the pilot's next deactivation has nothing to do. */
+  private var isActivationReleased = false
 
   // #TODO[API] Do we actually need this? What for?
   private var maybeEventListeners: js.UndefOr[JsArray[EventListener.Base]] = js.undefined

@@ -1,5 +1,6 @@
 package com.raquo.laminar.tests
 
+import com.raquo.airstream.core.AirstreamError
 import com.raquo.laminar.api.L._
 import com.raquo.laminar.domapi.DomApi
 import com.raquo.laminar.inserters.Inserter
@@ -374,5 +375,53 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     )
     ReactiveElement.isActive(e) shouldBe false
     tracker.clear()
+  }
+
+  it("an element whose mount fails in the parent its own unmount callback moved it to is released there") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val rejected = new IllegalStateException("rejected mount")
+    val target = div()
+    val recovery = div()
+    var moved = false
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    e.amend(
+      // The release of the failed mount moves the node out of Laminar's sight.
+      onUnmountCallback { _ =>
+        if (!moved) { moved = true; target.amend(e) }
+        else { val _ = recovery.ref.appendChild(e.ref) }
+      },
+      onMountCallback(_ => if (moved) throw rejected)
+    )
+    val items = Var(List(e))
+    mount(div(div(children <-- items.signal), target))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      items.set(Nil)
+      label.set("b")
+
+      tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("e"), // the failed mount, released right away
+        _.unmounted("e")
+      )
+      errors.toList shouldBe List(AirstreamError.ObserverError(rejected))
+    }
+    e.ref.parentNode shouldBe recovery.ref
+    e.maybeParent shouldBe None
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      unmount()
+
+      tracker.assertNoEvents
+      errors.toList shouldBe Nil
+    }
   }
 }
