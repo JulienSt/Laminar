@@ -12,10 +12,16 @@
   moved away stays where it is and loses its old Laminar parent; a child whose callback throws is
   still removed before the failure is passed on.
 * An element whose own unmount callback moves it into a mounted parent mounts there once
-  the unmount has completed, whether it was removed or its parent unmounted. Put back into
-  the parent that removes it, it is still removed, with one unmount.
+  the unmount has completed, whether it was removed or its parent unmounted. If that mount
+  fails, the element is released as after any failed mount. Put back into the parent it
+  leaves, it is still removed, with one unmount; this also holds for a custom element that
+  left its previous parent by moving itself in its connected callback.
+* In a `child <--` swap whose outgoing element moves itself away or out of the tree in its
+  unmount callback, the incoming element takes its place and the outgoing one stays where
+  it went.
 * A nested group whose stopping source moves it into a mounted parent stays mounted there,
-  also when a list removes it.
+  also when a list removes it. Put back into the list parent that removes it, it is still
+  removed.
 * `MathMlTag.jsTagName` is the lower-case name the browser reports for MathML elements.
 * `foreignHtmlElement` and `foreignSvgElement` with a tag accept an element created in another window's document.
   Such an element is not an instance of this window's classes; it is recognised by its namespace, as MathML elements are.
