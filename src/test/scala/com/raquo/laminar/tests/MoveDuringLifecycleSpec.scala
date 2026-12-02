@@ -39,4 +39,90 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     )
     tracker.clear()
   }
+
+  it("an element moved into a mounted parent while its own parent mounts, before its turn, mounts once") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val target = div()
+    val root = div(target)
+    mount(root)
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    // The mover precedes `e`, so it runs before the mounting parent reaches `e`.
+    val mover = div(onMountCallback(_ => target.amend(e)))
+    val host = div(mover, e)
+    tracker.clear()
+
+    // --
+
+    root.amend(host)
+    label.set("b")
+
+    tracker.assertEvents(
+      _.mounted("e"),
+      _.textUpdated("e", "a"),
+      _.textUpdated("e", "b")
+    )
+    e.ref.parentNode shouldBe target.ref
+    ReactiveElement.isActive(e) shouldBe true
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    tracker.clear()
+  }
+
+  it("an element moved into a mounted parent while its own parent unmounts, after its turn, mounts again") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val target = div()
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    var moved = false
+    // The mover follows `e`, so it runs after the unmounting parent has unmounted `e`.
+    val mover = div(onUnmountCallback { _ =>
+      if (!moved) {
+        moved = true
+        target.amend(e)
+      }
+    })
+    val host = div(e, mover)
+    val showHost = Var(true)
+    mount(div(child.maybe <-- showHost.signal.map(if (_) Some(host) else None), target))
+    tracker.clear()
+
+    // --
+
+    showHost.set(false)
+    label.set("b")
+
+    tracker.assertEvents(
+      _.unmounted("e"),
+      _.mounted("e"),
+      _.textUpdated("e", "b")
+    )
+    e.ref.parentNode shouldBe target.ref
+    ReactiveElement.isActive(e) shouldBe true
+    tracker.clear()
+
+    // --
+
+    showHost.set(true)
+
+    tracker.assertNoEvents
+    e.ref.parentNode shouldBe target.ref
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    tracker.clear()
+  }
 }
