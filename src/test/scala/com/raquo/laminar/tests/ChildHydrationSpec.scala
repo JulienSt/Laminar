@@ -1,6 +1,7 @@
 package com.raquo.laminar.tests
 
 import com.raquo.laminar.api.L._
+import com.raquo.laminar.nodes.ReactiveElement
 import com.raquo.laminar.tags.HtmlTag
 import com.raquo.laminar.utils.UnitSpec
 import org.scalajs.dom
@@ -101,6 +102,39 @@ class ChildHydrationSpec extends UnitSpec {
     source.ref.firstElementChild shouldBe null
     destination.ref.lastElementChild shouldBe moved.ref
     moved.maybeParent shouldBe None
+    mounts shouldBe 1
+    unmounts shouldBe 1
+  }
+
+  it("removes a child whose unmount callback puts it back into the previous parent it leaves after missing the new slot") {
+    val source = div()
+    val destination = div()
+    mount(div(source, destination))
+    val changes = new EventBus[HtmlElement]
+    val boundary = span("boundary")
+    destination.amend(child <-- changes.events, boundary)
+    var mounts = 0
+    var unmounts = 0
+    val tag = relocatingChildTag("laminar-relocated-returning-child")
+    lazy val moved: HtmlElement = tag(
+      onMountCallback(_ => mounts += 1),
+      onUnmountCallback { _ =>
+        unmounts += 1
+        source.amend(moved)
+      }
+    )
+    source.amend(moved)
+
+    withCollectedAirstreamErrors { errors =>
+      changes.writer.onNext(moved)
+      errors.toList shouldBe Nil
+    }
+
+    // #Note: leaving the previous parent wins over the callback, as in removeChild.
+    moved.ref.parentNode shouldBe null
+    moved.maybeParent shouldBe None
+    ReactiveElement.isActive(moved) shouldBe false
+    source.ref.childElementCount shouldBe 0
     mounts shouldBe 1
     unmounts shouldBe 1
   }

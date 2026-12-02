@@ -228,7 +228,13 @@ trait DomTree {
       child.maybeParent.filter(_.ref != child.ref.parentNode).foreach { previous =>
         child.willSetParent(None)
         // An unmount callback can hand the child to a new owner, who then keeps it.
-        if (child.maybeParent.contains(previous) && previous.ref != child.ref.parentNode) child.setParent(None)
+        // The parent it leaves does not take it back.
+        if (child.maybeParent.contains(previous)) {
+          if (previous.ref == child.ref.parentNode) {
+            raw.removeChild(parent = previous.ref, child = child.ref).foreach(maybeReportDomError)
+          }
+          child.setParent(None)
+        }
       }
     }
     attached
