@@ -424,4 +424,57 @@ class MoveDuringLifecycleSpec extends UnitSpec {
       errors.toList shouldBe Nil
     }
   }
+
+  it("a `child <--` swap whose outgoing element moves itself into a mounted parent inserts the incoming one") {
+    val tracker = createEventTracker()
+    val target = div()
+    var moved = false
+    val e = tracker.createSpan("e")
+    e.amend(onUnmountCallback(_ => if (!moved) { moved = true; target.amend(e) }))
+    val f = tracker.createSpan("f")
+    val showE = Var(true)
+    val host = div(child <-- showE.signal.map(if (_) e else f))
+    mount(div(host, target))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      showE.set(false)
+
+      tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("e"),
+        _.mounted("f")
+      )
+      errors.toList shouldBe Nil
+    }
+    host.ref.childNodes.length shouldBe 2 // sentinel, f
+    host.ref.lastChild shouldBe f.ref
+    f.maybeParent shouldBe Some(host)
+    e.ref.parentNode shouldBe target.ref
+    e.maybeParent shouldBe Some(target)
+    ReactiveElement.isActive(e) shouldBe true
+    tracker.clear()
+
+    // --
+
+    showE.set(true)
+
+    tracker.assertEvents(
+      _.unmounted("f")
+    )
+    host.ref.childNodes.length shouldBe 2 // sentinel, e
+    host.ref.lastChild shouldBe e.ref
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    tracker.clear()
+  }
 }

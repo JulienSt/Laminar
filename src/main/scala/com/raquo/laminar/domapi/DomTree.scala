@@ -184,15 +184,21 @@ trait DomTree {
         val before = oldChild.ref.previousSibling
 
         oldChild.willSetParent(None)
-        // The outgoing child's unmount callback may have given the incoming child to another parent.
+        // The outgoing child's unmount callback may have given the incoming child to another
+        // parent, or moved the outgoing child itself away. Each stays where it was put.
         val transferred = newChild.ref.parentNode != incomingParent
+        val oldLeft = oldChild.ref.parentNode != parent.ref
         if (!transferred) {
           newChild.willSetParent(newChildNextParent)
           newChild.applySlot(parent, slotName)
         }
 
         val maybeDomError = if (transferred) {
-          raw.removeChild(parent = parent.ref, child = oldChild.ref)
+          if (oldLeft) None else raw.removeChild(parent = parent.ref, child = oldChild.ref)
+        } else if (oldLeft) {
+          // The incoming child takes the place the outgoing one left.
+          val referenceChild = if (before == null) parent.ref.firstChild else before.nextSibling
+          raw.insertBefore(parent = parent.ref, newChild = newChild.ref, referenceChild = referenceChild)
         } else {
           raw.replaceChild(
             parent = parent.ref,
@@ -203,7 +209,7 @@ trait DomTree {
         maybeDomError.foreach(maybeReportDomError)
 
         if (maybeDomError.isEmpty) {
-          oldChild.setParent(None)
+          if (oldChild.maybeParent.contains(parent)) oldChild.setParent(None)
           replaced = !transferred && attachInsertedChild(parent, newChild)(newChild.ref.previousSibling == before)
         }
       }
