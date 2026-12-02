@@ -245,9 +245,15 @@ with ParentNode[Ref] {
 
     // @Note this should cover ALL cases not covered by setParent
     if (isUnmounting(maybePrevParent = maybeParent, maybeNextParent = maybeNextParent)) {
-      setPilotSubscriptionOwner(maybeNextParent)
+      val outerLeavingParent = leavingParent
+      if (maybeNextParent.isEmpty) leavingParent = maybeParent
+      try setPilotSubscriptionOwner(maybeNextParent)
+      finally leavingParent = outerLeavingParent
     }
   }
+
+  /** The parent this element is being detached from while its unmount callbacks run. */
+  private var leavingParent: Option[ParentNode.Base] = None
 
   /** Don't call setParent directly – willSetParent will not be called. Use methods like `appendChild` defined on `ParentNode` instead. */
   override private[laminar] def setParent(maybeNextParent: Option[ParentNode.Base]): Unit = {
@@ -258,7 +264,9 @@ with ParentNode[Ref] {
 
     // @Note this should cover ALL cases not covered by willSetParent
     if (!isUnmounting(maybePrevParent = maybePrevParent, maybeNextParent = maybeNextParent)) {
-      setPilotSubscriptionOwner(maybeNextParent)
+      // An unmount callback that puts this element back into the parent it is being detached
+      // from does not mount it there: the detaching caller removes it right after.
+      setPilotSubscriptionOwner(maybeNextParent.filterNot(leavingParent.contains))
     }
   }
 

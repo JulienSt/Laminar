@@ -1,6 +1,7 @@
 package com.raquo.laminar.tests
 
 import com.raquo.laminar.api.L._
+import com.raquo.laminar.domapi.DomApi
 import com.raquo.laminar.nodes.ReactiveElement
 import com.raquo.laminar.utils.UnitSpec
 
@@ -209,4 +210,37 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     tracker.clear()
   }
 
+  it("an element put back into the parent it is being removed from by its own unmount callback is still removed") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val parent = div()
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    e.amend(onUnmountCallback(_ => parent.amend(e)))
+    mount(div(parent.amend(e)))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      DomApi.removeChild(parent, e) shouldBe true
+      label.set("b")
+
+      // #Note: the removal under way wins: whoever removes it (e.g. `children <--`)
+      //  no longer tracks the element in this parent.
+      tracker.assertEvents(
+        _.unmounted("e")
+      )
+      errors.toList shouldBe Nil
+    }
+    e.ref.parentNode shouldBe null
+    e.maybeParent shouldBe None
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertNoEvents
+  }
 }
