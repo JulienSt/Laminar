@@ -2,6 +2,7 @@ package com.raquo.laminar.tests
 
 import com.raquo.laminar.api.L._
 import com.raquo.laminar.domapi.DomApi
+import com.raquo.laminar.inserters.Inserter
 import com.raquo.laminar.nodes.ReactiveElement
 import com.raquo.laminar.utils.UnitSpec
 
@@ -242,5 +243,95 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     unmount()
 
     tracker.assertNoEvents
+  }
+
+  it("an element moved into a mounted parent by its own unmount callback while its parent unmounts mounts there") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val target = div()
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    e.amend(onUnmountCallback(_ => target.amend(e)))
+    val host = div(e)
+    val showHost = Var(true)
+    mount(div(child.maybe <-- showHost.signal.map(if (_) Some(host) else None), target))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      showHost.set(false)
+      label.set("b")
+
+      tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("e"),
+        _.textUpdated("e", "b")
+      )
+      errors.toList shouldBe Nil
+    }
+    e.ref.parentNode shouldBe target.ref
+    e.maybeParent shouldBe Some(target)
+    ReactiveElement.isActive(e) shouldBe true
+    tracker.clear()
+
+    // --
+
+    showHost.set(true)
+
+    tracker.assertNoEvents
+    e.ref.parentNode shouldBe target.ref
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+  }
+
+  it("a nested group that its own source moves into a mounted parent while it unmounts mounts there") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val target = div()
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    var moved = false
+    lazy val inserter: Inserter = child <-- EventStream.fromCustomSource[Span](
+      start = (fireValue, _, _, _) => fireValue(e),
+      stop = _ => if (!moved) { moved = true; target.amend(inserter) }
+    )
+    val host = div(inserter)
+    val showHost = Var(true)
+    mount(div(child.maybe <-- showHost.signal.map(if (_) Some(host) else None), target))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      showHost.set(false)
+      label.set("b")
+
+      tracker.assertEvents(
+        _.textUpdated("e", "b")
+      )
+      errors.toList shouldBe Nil
+    }
+    e.ref.parentNode shouldBe target.ref
+    e.maybeParent shouldBe Some(target)
+    ReactiveElement.isActive(e) shouldBe true
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
   }
 }
