@@ -147,8 +147,14 @@ final class NestedGroup(
 
     // Transfer the subscription to the new parent's owner.
     // This is seamless, without unnecessary re-mounting.
-    nestedPilotSubscription.setOwner(newParent.dynamicOwner)
+    // A parent that is removing this group does not take it back: the removal goes on.
+    if (!leavingParent.contains(newParent)) {
+      nestedPilotSubscription.setOwner(newParent.dynamicOwner)
+    }
   }
+
+  /** The parent this group is being removed from while its own deactivation runs. */
+  private var leavingParent: Option[ReactiveElement.Base] = None
 
   private[laminar] def applySlot(newSlotName: String | Unit): Unit = {
     // #Note: this `slotNameChanged` gate is not just a performance optimisation,
@@ -180,7 +186,9 @@ final class NestedGroup(
 
     // D. Disconnect subscription first (kills the inner inserter's subscription if active).
     val parent = nestedInsertContext.currentParentNode
-    nestedPilotSubscription.clearOwner()
+    leavingParent = Some(parent)
+    try nestedPilotSubscription.clearOwner()
+    finally leavingParent = None
     val removed = nestedInsertContext.currentParentNode eq parent
     if (removed) {
       nestedSubscription.kill()

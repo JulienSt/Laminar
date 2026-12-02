@@ -586,4 +586,45 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     e.maybeParent shouldBe None
     tracker.clear()
   }
+
+  it("a nested group that its own source puts back into the list parent removing it is still removed") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    var putBack = false
+    val items = Var(List.empty[Inserter])
+    val listParent = div(children <-- items.signal)
+    lazy val inserter: Inserter = child <-- EventStream.fromCustomSource[Span](
+      start = (fireValue, _, _, _) => fireValue(e),
+      stop = _ => if (!putBack) { putBack = true; listParent.amend(inserter) }
+    )
+    mount(div(listParent))
+    val subscriptionsWithoutGroup = ReactiveElement.numDynamicSubscriptions(listParent)
+    items.set(List(inserter))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      items.set(Nil)
+
+      // #Note: the removal under way wins, as for an element put back by its unmount callback.
+      tracker.assertEvents(
+        _.unmounted("e")
+      )
+      errors.toList shouldBe Nil
+    }
+    e.ref.parentNode shouldBe null
+    ReactiveElement.isActive(e) shouldBe false
+    ReactiveElement.numDynamicSubscriptions(listParent) shouldBe subscriptionsWithoutGroup
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      unmount()
+
+      tracker.assertNoEvents
+      errors.toList shouldBe Nil
+    }
+  }
 }
