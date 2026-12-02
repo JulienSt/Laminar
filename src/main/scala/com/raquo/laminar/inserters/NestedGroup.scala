@@ -172,33 +172,38 @@ final class NestedGroup(
 
   /** @param keepItem Content items to leave in the parent's DOM – see
     *                 [[InsertContext.removeContentMapNodesFromDom]].
+    * @return false if the group's own deactivation moved it to another parent, which keeps it.
     */
-  private[laminar] def removeFromParent(keepItem: dom.Node => Boolean): Unit = {
+  private[laminar] def removeFromParent(keepItem: dom.Node => Boolean): Boolean = {
     // #Note: order of operations mirrors that in willSetParent(None) of ReactiveElement
     //  - first, disown the subscription, then, update the DOM.
 
     // D. Disconnect subscription first (kills the inner inserter's subscription if active).
+    val parent = nestedInsertContext.currentParentNode
     nestedPilotSubscription.clearOwner()
-    nestedSubscription.kill()
+    val removed = nestedInsertContext.currentParentNode eq parent
+    if (removed) {
+      nestedSubscription.kill()
 
-    // Then remove the inner inserter's content from the DOM (whatever shape it took –
-    // a `children <--` list, a `children.command` span, or a plain `child <--` / `text <--`
-    // node), tearing down any per-item lifecycle. The context knows its own content type,
-    // so this one call picks the right teardown strategy.
-    // Kept items are left in the parent, exactly where this group's span was.
-    nestedInsertContext.clearPreviousInserterContent(
-      replaceContentMapWithSingleNode = js.undefined,
-      nextInserterType = js.undefined,
-      keepItem = keepItem
-    )
+      // Then remove the inner inserter's content from the DOM (whatever shape it took –
+      // a `children <--` list, a `children.command` span, or a plain `child <--` / `text <--`
+      // node), tearing down any per-item lifecycle. The context knows its own content type,
+      // so this one call picks the right teardown strategy.
+      // Kept items are left in the parent, exactly where this group's span was.
+      nestedInsertContext.clearPreviousInserterContent(
+        replaceContentMapWithSingleNode = js.undefined,
+        nextInserterType = js.undefined,
+        keepItem = keepItem
+      )
 
-    // A. Remove the sentinel nodes from the parent DOM. Use the CURRENT parent
-    //    (the group may have been moved to a different list since it was created).
-    val currentParent = nestedInsertContext.currentParentNode
-    DomApi.removeChild(parent = currentParent, child = nestedInsertContext.sentinelNode)
-    nestedInsertContext.trailingSentinelNodeOpt.foreach { trailingSentinel =>
-      DomApi.removeChild(parent = currentParent, child = trailingSentinel)
+      // A. Remove the sentinel nodes from the parent DOM. Use the CURRENT parent
+      //    (the group may have been moved to a different list since it was created).
+      DomApi.removeChild(parent = parent, child = nestedInsertContext.sentinelNode)
+      nestedInsertContext.trailingSentinelNodeOpt.foreach { trailingSentinel =>
+        DomApi.removeChild(parent = parent, child = trailingSentinel)
+      }
     }
+    removed
   }
 
   private def insertOrAppendChild(

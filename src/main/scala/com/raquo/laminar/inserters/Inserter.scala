@@ -307,8 +307,9 @@ class DynamicInserter(
     )
     if (group.leadingSentinel.ref.parentNode == parent.ref) {
       // This list still hosts the group's span – a genuine removal – #Note: probably – see below
-      group.removeFromParent(keepNestedItem)
-      nestedGroupOpt = js.undefined
+      if (group.removeFromParent(keepNestedItem)) {
+        nestedGroupOpt = js.undefined
+      }
     } else {
       // The group was already moved to a different parent, stolen by its new host, so there is
       // nothing to remove here (like DomApi.removeChild is a no-op when the parent no longer

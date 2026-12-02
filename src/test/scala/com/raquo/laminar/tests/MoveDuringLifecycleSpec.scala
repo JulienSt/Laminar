@@ -334,4 +334,45 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     ReactiveElement.isActive(e) shouldBe false
     tracker.clear()
   }
+
+  it("a nested group that its own source moves into a mounted parent while a list removes it stays mounted there") {
+    val tracker = createEventTracker()
+    val label = Var("a")
+    val target = div()
+    val e = tracker.createSpan("e", tracker.text("e", label.signal))
+    var moved = false
+    lazy val inserter: Inserter = child <-- EventStream.fromCustomSource[Span](
+      start = (fireValue, _, _, _) => fireValue(e),
+      stop = _ => if (!moved) { moved = true; target.amend(inserter) }
+    )
+    val items = Var(List(inserter))
+    mount(div(div(children <-- items.signal), target))
+    tracker.clear()
+
+    // --
+
+    withCollectedAirstreamErrors { errors =>
+      items.set(Nil)
+      label.set("b")
+
+      tracker.assertEvents(
+        _.textUpdated("e", "b")
+      )
+      errors.toList shouldBe Nil
+    }
+    e.ref.parentNode shouldBe target.ref
+    e.maybeParent shouldBe Some(target)
+    ReactiveElement.isActive(e) shouldBe true
+    tracker.clear()
+
+    // --
+
+    unmount()
+
+    tracker.assertEvents(
+      _.unmounted("e")
+    )
+    ReactiveElement.isActive(e) shouldBe false
+    tracker.clear()
+  }
 }
