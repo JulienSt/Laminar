@@ -315,7 +315,11 @@ class MoveDuringLifecycleSpec extends UnitSpec {
       showHost.set(false)
       label.set("b")
 
+      // #Note: the content follows the group's sentinel, whose unmount is already under way
+      //  when the source moves the group, as for an element moved by its own unmount callback.
       tracker.assertEvents(
+        _.unmounted("e"),
+        _.mounted("e"),
         _.textUpdated("e", "b")
       )
       errors.toList shouldBe Nil
@@ -598,7 +602,7 @@ class MoveDuringLifecycleSpec extends UnitSpec {
       stop = _ => if (!putBack) { putBack = true; listParent.amend(inserter) }
     )
     mount(div(listParent))
-    val subscriptionsWithoutGroup = ReactiveElement.numDynamicSubscriptions(listParent)
+    val subscriptionsWithoutGroup = ReactiveElement.numDynamicSubscriptions(listParent, includeInserters = true)
     items.set(List(inserter))
     tracker.clear()
 
@@ -615,7 +619,7 @@ class MoveDuringLifecycleSpec extends UnitSpec {
     }
     e.ref.parentNode shouldBe null
     ReactiveElement.isActive(e) shouldBe false
-    ReactiveElement.numDynamicSubscriptions(listParent) shouldBe subscriptionsWithoutGroup
+    ReactiveElement.numDynamicSubscriptions(listParent, includeInserters = true) shouldBe subscriptionsWithoutGroup
     tracker.clear()
 
     // --

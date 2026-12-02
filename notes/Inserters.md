@@ -24,7 +24,7 @@ Everything reachable through the `com.raquo.laminar.inserters` package: `child <
 
 ## 1. The north star: the plain-element analogy
 
-The single most important principle, cited throughout the code (e.g. `NestedGroup.moveToParent` scaladoc: _"mirroring how a plain element can be moved between two parents"_):
+The single most important principle, cited throughout the code (e.g. `NestedGroup.moveTo` scaladoc: _"mirroring how a plain element can be moved"_):
 
 > **A dynamic inserter should behave like a plain element wherever possible.**
 
@@ -32,14 +32,14 @@ A plain Laminar element (`val el = div(...)`) can be referenced by multiple pare
 
 Concretely, the analogy dictates:
 
-- **Identity is stable.** The same inserter `val` placed in a new location is _moved_, not rebuilt. (`DynamicInserter.apply` / `addToDynamicList` detect an already-placed group and call `moveToParent` instead of constructing.)
+- **Identity is stable.** The same inserter `val` placed in a new location is _moved_, not rebuilt. (`DynamicInserter.apply` / `addToDynamicList` detect an already-placed group and call `NestedGroup.moveTo` instead of constructing.) This includes its slotted views: `Slot("p")(dyn)` is the same item as `dyn`, differing only in the slot, just like `Slot("p")(el)` and `el` (§9, `InserterIdentitySpec`). And it includes `onMountInsert`: an inserter rendered there lives in one place at a time too (§7).
 - **A move carries current content, and only current content.** Moving a `div` relocates the children it currently has — it does not reclaim children that were previously removed or stolen from it. Moving a group relocates exactly the nodes currently in its span. See §5.
 - **A seamless move does not re-mount.** When an element/group always has an active parent throughout the transition, its subscriptions/owner are _transferred_, not torn down and rebuilt, so no unmount/mount fires. See §6.
 - **Last write wins for a contested node.** If two hosts both want the same node, whichever acts last owns it — exactly as re-parenting a plain element to B removes it from A. See §4.
 
 Two operations must not be conflated (they answer different questions):
 
-1. **Moving a group** (`moveToParent`) — triggered by a re-emission whose payload _is_ the group (a list re-emitting `[G]`, or `G` applied to an element). It relocates the group's span. It says nothing about the group's _inner_ membership.
+1. **Moving a group** (`moveTo`) — triggered by a re-emission whose payload _is_ the group (a list re-emitting `[G]`, or `G` applied to an element). It relocates the group's span. It says nothing about the group's _inner_ membership.
 2. **Stealing / re-stealing a node** — governed by whichever list re-emits _that node_; last write wins.
 
 Blurring these is a recurring source of bugs (see §5).
@@ -60,12 +60,12 @@ Invisible comment nodes that mark an inserter's territory in the DOM. They are t
 Because of `_forceTrailingSentinel`, the trailing sentinel is **sticky**: once a `child <--` has been a list item it keeps its trailing sentinel forever, even after being demoted back onto a plain element (`InserterMoveSpec` "demote: a single-node `child <--` item retains its (sticky) trailing sentinel"). This is deliberate.
 
 ### Span
-The stretch of DOM from an inserter's leading sentinel to its `lastNode` inclusive. `lastNode` is: the trailing sentinel if present; else the single content node _while it still sits right after the leading sentinel_; else the leading sentinel itself (empty span). That "still in place" guard matters: once another host steals the single tracked node (last-write-wins), the stale `contentMap` entry no longer reflects our span, so `lastNode` must not point at a node living under a different parent — it reports the leading sentinel (empty span) instead. The DOM between the sentinels is the **single source of truth** for both the order and the membership of an inserter's current content.
+The stretch of DOM from an inserter's leading sentinel to its `lastNode` inclusive. `lastNode` is: the trailing sentinel if present; else the single content node _while it still sits right after the leading sentinel, and is still ours_; else the leading sentinel itself (empty span). That "still in place" guard matters: once another host steals the single tracked node (last-write-wins), the stale `contentMap` entry no longer reflects our span, so `lastNode` must not point at a node living under a different parent — it reports the leading sentinel (empty span) instead. "Still ours" is needed to account for a steal that leaves the DOM unchanged: the node is placed again exactly where it was, e.g. `host.amend(e)` when our span ends `host`. Only by looking at its owner can we tell apart this case (see "Ownership"). The DOM between the sentinels is the **single source of truth** for both the order and the membership of an inserter's current content.
 
-A DOM walk steps over each child inserter's whole span at once by jumping to `lastNode.nextSibling`. This jump is DOM-accurate for every inserter that can appear in a `contentMap`: a plain node's `lastNode` is itself, and a _dynamic_ child is always a `children <--` list item carrying a **sticky trailing sentinel**, so its `lastNode` is that sentinel — a real in-span node that is present even if the item's own content was stolen. The only `lastNode` that can fall back to a tracked node is a plainly-applied single-node inserter, which is never in a `contentMap` and so is never walked; even there the fallback is guarded on the node still sitting right after the sentinel (§10 ⑥).
+A DOM walk steps over each child inserter's whole span at once by jumping to `lastNode.nextSibling`. This jump is DOM-accurate for every inserter that can appear in a `contentMap`: a plain node's `lastNode` is itself, and a _dynamic_ child is usually a `children <--` list item carrying a **sticky trailing sentinel**, so its `lastNode` is that sentinel — a real in-span node that is present even if the item's own content was stolen. The exception is a dynamic inserter living in an `onMountInsert` spot (§7): it's the spot's one `contentMap` item, without a trailing sentinel unless it was a list item before. Its `lastNode` can fall back to its single content node, but that fallback is guarded on the node still sitting right after the sentinel (§10 ⑥).
 
 ### InsertContext
-The mutable per-inserter state describing its span: the sentinel(s), the current parent, the current slot, the last inserter type, and `contentMap`. One context per inserter — except `onMountInsert`, which reuses one context across all inserters so that content survives unmount/remount (see §7).
+The mutable per-inserter state describing its span: the sentinel(s), the current parent, the current slot, the last inserter type, and `contentMap`. One context per inserter. `onMountInsert` also has one context of its own, which holds whatever its callback returns on each mount, so that content survives unmount/remount (see §7).
 
 ### contentMap  (`stableFirstNode -> inserter`)
 A **lookup index only.** It maps the stable first DOM node of each child inserter to that inserter, for O(1) identity lookup during diffing. It is explicitly **not** a maintained model of the DOM:
@@ -73,12 +73,22 @@ A **lookup index only.** It maps the stable first DOM node of each child inserte
 - Its **iteration order can differ from DOM order** (`children.command <--` Prepend/Insert/Replace mutate the DOM out of insertion order while appending to the map).
 - It can **retain departed nodes** (a node stolen by another host stays in this map until the next emission reconciles it).
 
-Therefore any operation that must act on the _current_ span (relocate it, re-slot it, tear it down) reads the **DOM**, walking sentinel-to-sentinel, not the map. The map is used only to recognise which nodes are "ours" and to fetch their inserters. This asymmetry is the crux of the §5 bug class.
+Therefore any operation that must act on the _current_ span (relocate it, re-slot it, tear it down) reads the **DOM**, walking sentinel-to-sentinel, not the map. The map is used only to recognise which nodes are "ours" and to fetch their inserters. Without a trailing sentinel, a tracked node must also still be owned by our sentinel (or by our parking owner, §7) to count as ours (`InsertContext.ownedContentMapItemForNode`). This asymmetry is the crux of the §5 bug class.
 
 The two correct DOM-walk helpers are `InsertContext.removeContentMapNodesFromDom` (the destructive walk) and `currentContentInsertersFromDom` (its read-only twin). Any code that iterates `contentMap.forEach` to touch _live_ content is suspect (see §11).
 
+### Ownership
+A node's lifecycle (mounting / unmounting) follows its **owner**, which is chosen by whoever places the node, not derived from its DOM parent:
+
+- Placed statically (`div(e)`, `el.amend(e)`, `ChildNode.apply`), a node is owned by the element.
+- Placed by an inserter, a node is owned by that inserter's leading sentinel, a `SentinelNode`. The sentinel has a lifecycle of its own, like an element: it's owned by whatever placed the inserter (an element, or an enclosing inserter's sentinel).
+
+The node types: `OwnerNode` has a `dynamicOwner` (elements, `RootNode`, sentinels). `ReactiveChildNode` also has a pilot subscription that follows its owner (elements, sentinels). `ParentNode` can be a DOM parent (elements, `RootNode`). Every `DomApi` insert / replace method takes the `owner` explicitly, and `ChildNode.maybeParent` is still the DOM parent. Every `ChildNode` also records its current owner, so an inserter can tell whether a node it tracks is still its content (`DiffableInserter.isOwnedBy`; a dynamic inserter answers for its leading sentinel). Without a trailing sentinel, this is the only way to tell our content from a node placed again where it was, since the DOM is the same (`InserterReplaceInPlaceSpec`). Only leading sentinels are `SentinelNode`s: trailing sentinels, text and comment nodes have no lifecycle.
+
+An inserter's own subscription is the first one in its sentinel's owner, ahead of any content, so on every activation, the inserter updates its content before that content mounts – exactly like `div(child <-- signal.map(render))`. See §5 and §6.
+
 ### NestedGroup
-The rendering vehicle for a `DynamicInserter` — used both when it is applied plainly and when it is a `children <--` item, to keep one consistent code path (state + subscription management in one place, and moveability between arbitrary contexts). It owns the leading sentinel, the `InsertContext`, a `DynamicOwner` + `TransferableSubscription` pair (the "pilot" that mounts/unmounts the inner inserter with the group), and implements `moveToParent` / `removeFromParent`.
+The rendering vehicle for a `DynamicInserter` — used when it is applied plainly, when it is a `children <--` item, and when `onMountInsert` renders it (§7), to keep one consistent code path (state + subscription management in one place, and moveability between arbitrary contexts). It holds the leading sentinel (the group's lifecycle, see "Ownership"), the `InsertContext`, and the inner inserter's subscription (the first one in the sentinel's owner), and implements `moveTo` / `removeFromParent`.
 
 ### Stealing
 When node/group X is tracked by inserter A but gets placed by inserter B, we say B _stole_ X from A. Steals happen because the observables feeding A and B propagate in some order, and the add (into B) can be processed before the remove (from A). Laminar's contract: **inserter code must never fail on the resulting stale state, and must self-correct on the next emission** (`InsertContext` scaladoc, lines 31–51). `removeFromDynamicList` is a no-op on parent mismatch precisely so a stale removal after a steal does nothing (`DynamicInserter.removeFromDynamicList`, `DomApi.removeChild` no-op on parent mismatch).
@@ -91,13 +101,13 @@ When node/group X is tracked by inserter A but gets placed by inserter B, we say
 A new item is inserted at the cursor position during diffing, its subscriptions set up, its content mounted. For a plain node this is one `insertChildAfter`; for a dynamic inserter it is `addToDynamicList`, which builds the `NestedGroup` (leading + trailing sentinels) on first placement.
 
 ### Remove (genuine)
-An item that leaves the list is removed from the DOM and its per-item lifecycle torn down (`removeFromDynamicList` → for a group, `removeFromParent`: disconnect the pilot subscription first, then remove content, then remove sentinels — mirroring `willSetParent(None)` order). Its content **unmounts exactly once**.
+An item that leaves the list is removed from the DOM and its per-item lifecycle torn down (`removeFromDynamicList` → for a group, `removeFromParent`: kill the inner inserter's subscription first, then remove the content, each node unmounting while still in the DOM, then remove the sentinels – the leading sentinel's owner is empty by then). Its content **unmounts exactly once**.
 
 ### Remove (no-op after a steal)
 If the node/group is no longer under this parent (already stolen), `removeFromDynamicList` does nothing — the new host owns it now. This is the "last write wins" safety valve.
 
 ### Remove, keeping nested content (un-nesting)
-Removing old content can leave specific items in place: `removeContentMapNodesFromDom` takes a `keepItem` predicate, and passes it down through `removeFromDynamicList` → `NestedGroup.removeFromParent` into every nested item it tears down. The predicate is called with each item's `stableFirstNode` – its identity, the same key as in `contentMap` – not with an inserter object, because the same item can be represented by different inserter objects over time (e.g. fresh `SlottableChildInserter` wrappers on every emission). A kept item – a plain node, or a nested dynamic inserter with its whole span and live subscription – stays in the parent's DOM where it was, while the nested group around it is torn down. It never loses its parent, so it is not unmounted. Like moving a plain element out of a wrapper that's being removed, within the same parent.
+Removing old content can leave specific items in place: `removeContentMapNodesFromDom` takes a `keepItem` predicate, and passes it down through `removeFromDynamicList` → `NestedGroup.removeFromParent` into every nested item it tears down. The predicate is called with each item's `stableFirstNode` – its identity, the same key as in `contentMap` – not with an inserter object, because the same item can be represented by different inserter objects over time (e.g. fresh `SlottableChildInserter` wrappers on every emission). A kept item – a plain node, or a nested dynamic inserter with its whole span and live subscription – stays in the parent's DOM where it was, while the nested group around it is torn down. Before that, it's transferred to `newKeptItemOwner` (the caller's own sentinel, where the caller will place it), so it's not unmounted with the group, and afterwards it follows the caller's lifecycle (`InserterOwnershipSpec` "a node kept from … follows the list's lifecycle afterwards"). Like moving a plain element out of a wrapper that's being removed, within the same parent.
 
 The caller must then promptly place every kept item where it belongs – otherwise it would be left in the DOM, untracked. Callers:
 
@@ -128,10 +138,17 @@ Last-write-wins must survive a group **move**: relocating a group leaves a sibli
 
 Four distinct relocation scenarios, all of which should be **seamless (no re-mount)** because the moved thing always has an active parent throughout:
 
-1. **Reorder within one list** — `moveWithinDynamicList`, same-parent branch: a raw DOM reposition of the span, then a slot re-affirm. No owner transfer needed.
-2. **Transfer between two lists** (add-first steal) — `addToDynamicList` sees an already-placed group and calls `moveToParent`: relocate the span, transfer the pilot subscription to the new parent's owner, update `currentParentNode` + `currentSlotName` so future emissions target the new home.
-3. **Promote** a plainly-applied dynamic inserter INTO a `children <--` list, and **demote** a list item back onto a plain element (`element.amend(inserter)`) — both routed through `moveToParent` / `apply`. Seamless. The trailing sentinel is added on promote and stickily retained on demote (§2).
-4. **Steal-back / re-steal** — a group stolen into a sibling, then re-emitted by its original list. Same-parent layout takes `moveWithinDynamicList`'s raw-reposition branch; cross-parent takes `moveToParent`.
+1. **Reorder within one list**.
+2. **Transfer between two lists** (add-first steal) — `addToDynamicList` sees an already-placed group.
+3. **Promote** a plainly-applied dynamic inserter INTO a `children <--` list, and **demote** a list item back onto a plain element (`element.amend(inserter)`, via `apply`). The trailing sentinel is added on promote and stickily retained on demote (§2).
+4. **Steal-back / re-steal** — a group stolen into a sibling (or applied plainly to the list's parent), then re-emitted by its original list.
+
+In all four, the list (or `apply`) calls `addToDynamicList` / `apply` on an already-placed inserter, just like it would to add a new one – the same way `setParent` both adds and moves a plain element. For a dynamic inserter, all four go through one entry point, `NestedGroup.moveTo`, so that the group always ends up in the same shape and lifecycle order as if it was created at its new place, regardless of how it was placed before:
+
+- **Shape first.** If the destination is a `children <--` list, `moveTo` ensures the trailing sentinel before moving. Without it, the list would treat the group's content as its own neighbouring items, and the group would treat the list's next items as its own content (`NestedGroupReStealSpec`).
+- **Lifecycle around the move.** The group's owner changes like an element's does: `willSetParent` on the leading sentinel before the move, `setParent` after it (see "Lifecycle" below).
+- **Same parent element** → a raw DOM reposition of the span, then a slot re-affirm on its live content (§9). The content keeps its parent and owner (the group's sentinel).
+- **Different parent element** → `moveToParent`: relocate the span, update the content's parent (but not its owner), update `currentParentNode` + `currentSlotName` so future emissions target the new home.
 
 ### The governing rule for `moveToParent`
 
@@ -141,13 +158,26 @@ This follows directly from the plain-element analogy: a moved `div` takes the ch
 
 - **DOM order, not map order.** `children.command <--` builds its DOM out of insertion order, so the map lists nodes differently than the DOM. The move must preserve DOM order (`InserterMoveSpec` "a stolen `children.command <--` span preserves its DOM order").
 - **Live membership, not map membership.** A node stolen out of the span by a sibling, or absorbed into the group's own nested `child <--`, has a stale map entry that the move must NOT drag back (the ④/⑤ bug class).
-- **Nested spans move as a unit.** The DOM walk jumps by each inserter's `lastNode.nextSibling`, so an inner group (with its own sentinels) is stepped over whole and relocated by its own recursive `moveToParent` (handles depth-2/3, ⑤).
+- **Nested spans move as a unit.** The DOM walk jumps by each inserter's `lastNode.nextSibling`, so an inner group (with its own sentinels) is stepped over whole and relocated by its own recursive `moveTo` (handles depth-2/3, ⑤).
 
-Accordingly, `moveToParent` **snapshots the live span (via `currentContentInsertersFromDom`) BEFORE moving the sentinels** (the walk starts at the leading sentinel, which is about to move), then re-adds each collected inserter in DOM order, then commits the new parent/slot, then transfers the subscription. The move deliberately does **not** touch `contentMap` — stale inner tracking is tolerated and self-corrects on the inner inserter's next emission, matching existing behaviour.
+Accordingly, `moveToParent` **snapshots the live span (via `currentContentInsertersFromDom`) BEFORE moving the sentinels** (the walk starts at the leading sentinel, which is about to move), then re-adds each collected inserter in DOM order, then commits the new parent/slot. The move deliberately does **not** touch `contentMap` — stale inner tracking is tolerated and self-corrects on the inner inserter's next emission, matching existing behaviour.
+
+### Lifecycle: the group moves like an element
+
+A group's content is owned by its leading sentinel (§2 "Ownership"), so a move doesn't change the content's owner, only the sentinel's. `moveTo` applies `DomTree`'s protocol for a single node to the whole span: `willSetParent` on the leading sentinel, then the DOM move, then `setParent`.
+
+- **Inactive → active** (e.g. taken out of an unmounted host into a mounted list): the group activates after arriving, so the inner inserter re-renders in the new place. Stale content travels with the span without mounting, and is dropped there; fresh content mounts once it's in the document. This is what happens to a `div(child <-- signal.map(render))` moved into a mounted parent. This matters beyond wasted events: stale content that mounts runs its own bindings, which can steal nodes from unrelated live lists and take them down with it when it's dropped (`NestedGroupActivationOrderSpec`, `InserterOwnershipSpec`).
+- **Active → inactive**: the inner inserter stops and the content unmounts before leaving, while still in the document.
+- **Active → active**: a live transfer, no events.
+- Re-owning the sentinel first in every case would mount fresh content in the old (possibly detached) parent. Re-owning it last in every case would unmount content after it left the document.
+
+The same ownership rule covers moves **within one element**: a node or group that becomes an inserter's content (taken from an earlier sibling, from another list, from an earlier modifier, or wrapped by a later dynamic item of its own list) is placed with that inserter's sentinel as its owner. So its pilot follows the inserter's subscription, and on remount the inserter can drop it before it mounts (`InserterOwnershipSpec`).
+
+Moves can also happen while an owner is activating, e.g. a list that takes a later sibling of its element on remount. An activating owner is already `isActive` before it reaches each of its subscriptions (and a deactivating one still is after it passed them), so the owner's state can't tell whether the node's pilot is active. Airstream's `TransferableSubscription.setOwner` decides whether a transfer is live from the pilot's own `isActive` state instead, so the moved node is activated (or deactivated) correctly (`InserterOwnershipSpec` "… during activation …" / "… during deactivation …").
 
 ### Re-placing an inserter whose group was already torn down
 
-If the previous host genuinely _removed_ the group (set `nestedGroupOpt = js.undefined`) and then the original list re-emits it, there is no group to move — it must be **placed afresh** (re-inserted + re-mounted), like a plain element that was removed and re-added. `DynamicInserter.moveWithinDynamicList` detects the missing group and falls back to `addToDynamicList`; the list's item count already counted this inserter (it was in the previous map), so the rebuild changes no count. This is the counterpart to "move the live span": when there is no live span, rebuild. Covered by `InserterMoveSpec` section 4d.
+If the previous host genuinely _removed_ the group (set `nestedGroupOpt = js.undefined`) and then the original list re-emits it, there is no group to move — it must be **placed afresh** (re-inserted + re-mounted), like a plain element that was removed and re-added. `addToDynamicList` builds a new group when there is none; the list's item count already counted this inserter (it was in the previous map), so the rebuild changes no count. This is the counterpart to "move the live span": when there is no live span, rebuild. Covered by `InserterMoveSpec` section 4d.
 
 ---
 
@@ -162,6 +192,7 @@ If the previous host genuinely _removed_ the group (set `nestedGroupOpt = js.und
   - `children.command <--` `ReplaceAll` unmounts the leaving nodes before mounting the new ones. With `minimizeDiff = false`, all old nodes are considered "leaving", including those that are then re-inserted.
   - `children <--` teardown walks `contentMap` in **insertion order**, not current DOM order (several `#Note` comments; e.g. `InserterMoveSpec:890`, `InserterExternalMutationSpec:148`). This is teardown only — relocation uses DOM order (§5).
   - `Replace` (command) unmounts the old node then mounts the new (`InserterMoveSpec:1718`).
+  - An inserter's content mounts **at the inserter's position** among its element's subscriptions, right after the inserter's own subscription, on first mount and on remount alike: `div(child <-- x, onMountCallback(...))` mounts `x` before calling the callback, like `div(x, onMountCallback(...))` (`InserterOwnershipSpec`). Likewise, unmounting walks each inserter's owner in registration order, so a kept item unmounts after the list's older items.
 
   These orderings are "behaviour worth pinning but not sacred" — if an implementation change flips one and the new order is still coherent, the test encodes the new reality with a `#Note`.
 
@@ -171,12 +202,47 @@ If the previous host genuinely _removed_ the group (set `nestedGroupOpt = js.und
 
 ## 7. `onMountInsert` and the shared context
 
-`onMountInsert` creates **one** `InsertContext` reused for every inserter it produces across mounts. This gives intuitive persistence: `onMountInsert(child <-- stream)` keeps the last emitted child in the DOM across unmount/remount. It also means one inserter type can **take over** a context previously populated by a different type; the takeover rules:
+`onMountInsert` is a spot: a `DynamicInserter` applied to the element, whose group is created right away (reserving the position), and whose `insertFn` calls the callback and renders the returned inserter into the spot's context (`Inserter.renderOnMount`), on every mount. As for any group, the spot's own subscription is the first one in its sentinel's owner, ahead of its content, so on remount the callback runs (and the new inserter re-renders) before the retained content mounts – with async readiness too, see "Async readiness" below. `MountContext.owner` comes from that sentinel's owner, which lives exactly as long as the element is mounted.
+
+The spot's context persists across mounts, which gives intuitive persistence: `onMountInsert(_ => child <-- stream)` keeps the last emitted child in the DOM across unmount/remount. Static content (`onMountInsert(_ => el)`, a `Seq` of nodes) is rendered into the spot's context directly. A dynamic inserter is placed into the spot as a group, the spot's one content item, like a `child <--` child (`DynamicInserter.renderOnMount`). So `onMountInsert(_ => dyn)` has two sentinels: the spot's, then `dyn`'s. When the callback returns a dynamic inserter:
+
+- **The same inserter as last time** (a `val`): its group is already in the spot. It stopped and resumes with the spot on its own, keeping its content. `renderOnMount` only re-affirms its slot.
+- **An inserter whose group lives elsewhere** (in another element, list or spot): its group is moved into the spot with `moveTo`, with its content, like `onMountInsert(_ => el)` takes `el` (§1). The spot's previous content is removed first, except this group if it's nested in there.
+- **An inserter without a group** (typically a new instance on every mount, `onMountInsert(_ => child <-- s)`): its new group **takes over** the spot's previous content in place, without moving or re-mounting it. If that content is a dynamic inserter's group, the new group takes that group's place (`NestedGroup.TakeOverGroup`: the old group is stopped, its content adopted, and its sentinels removed; the old inserter no longer lives anywhere, so placing it elsewhere later starts it afresh). Otherwise, it adopts the spot's static content (`NestedGroup.TakeOverContent`). Either way, the adopted content goes in the new inserter's slot, as if it had rendered it. See `InsertContext.adoptContentOf`.
+
+Note the asymmetry between the last two cases: a different inserter takes over the previous content only if it has never been placed (or its group was torn down since). One that brings its own content replaces the previous content instead, like an element would.
+
+Placing a dynamic inserter that lives in a spot elsewhere is an ordinary group move: the spot keeps a stale `contentMap` entry, which its DOM walks ignore (§2).
+
+Takeover gives the new inserter the previous content to reconcile against, so one inserter type can take over content previously populated by a different type; the rules:
 
 - Switching TO `child <--` / `text <--` clears prior multi-node content down to (at most) the one node being kept, and drops the trailing sentinel.
 - Switching TO `children.command <--` clears any content left by a _non-command_ inserter (commands can't patch foreign content to a target state), but **preserves** content it built itself across a mere remount, and preserves content built by a _different_ command inserter (`InserterTakeoverSpec` "children.command → children.command (different inserter) keeps the previous content").
 - A takeover that tears down a span reports an externally-inserted intruder (§3).
 - A takeover does **not** blindly tear down everything: `children <--` (a,b) → `child <-- b` keeps b mounted and unmounts only a (`InserterTakeoverSpec`). This holds even if b is nested inside one of the list's dynamic items, at any depth: those items are torn down around b (§3 "un-nesting").
+
+### Async readiness (web components)
+
+**What "async" means.** Some web components aren't ready as soon as they're in the DOM: their definition may be loaded lazily, and Lit / Shoelace / Stencil components render their own DOM asynchronously, e.g. once Lit's `updateComplete` promise resolves. So `onMount*` hooks wait until the element is defined and reports that it's ready (`DomApi.whenElementReady`, #73), so that e.g. `onMountFocus` can focus it. For plain elements, and for components that are ready already, there's no wait: the callback runs right away, during the mount. With the async kind, it runs later, after the element has mounted.
+
+**The problem.** Take `sl.Card(onMountInsert(_ => child <-- userStream.map(renderUser)))`. On the first mount, the callback returns inserter #1, which renders user A. The card unmounts and later remounts. The spot keeps A in the DOM (see above), and the card's second callback returns a new inserter #2, which takes over A. With sync readiness, #2 does that before A mounts, so A just mounts again, and #1 never runs again. With async readiness, A, and inserter #1 with it, would mount right away, before the callback runs. Until then, #1 keeps rendering `userStream`'s events, even though that mount is over: it may use that mount's `MountContext.owner`, which is dead, and so may anything else the first callback built (wrappers like `div(child <-- ...)`, element bindings). Then #2 takes over content that's already mounted, which unmounts and re-mounts it.
+
+**The goals.**
+
+- `onMountInsert` should be transparent: its content behaves like it would outside of it. E.g. like `div(child <-- stream)` across a remount, the spot keeps the stream's last child until the next event.
+- Async readiness behaves like sync readiness, only later: nothing the previous callback built runs before the callback has run, and then the same events happen, in the same order.
+- The sync path doesn't change.
+
+**The solution: park the spot's content while the wait is async.** When the spot's subscription finds that it has to wait (the callback didn't run synchronously), it moves its content to its own parking owner (`InsertContext.transferContentToOwner`), a sentinel that's never placed, so never active. The content stays in the DOM, but doesn't mount, so nothing in it runs. This happens before the content would have mounted: the spot's subscription is prepended in its sentinel's owner, so no mount or unmount events fire. Once the callback has rendered, the spot un-parks whatever content is left, moving it back to the spot's sentinel, where it mounts, as it would have on a sync remount. (The new inserter re-owns what it takes over, but static content kept in place, e.g. a static list returned again, is only re-owned by the un-park.) With sync readiness, nothing is parked, and the un-park is a no-op. While parked, the content still counts as the spot's own: the spot's context remembers its parking owner.
+
+Details and caveats:
+
+- **Unmount before ready**: the content stays parked, and the pending callback is skipped. A later mount waits again, or un-parks right after the callback if readiness is sync then.
+- **A parked group placed elsewhere** while waiting moves out of the spot, like any group, and mounts there. The un-park doesn't touch it, unless the callback brings it back.
+- **Stale content during long waits.** Parked content shows its pre-unmount state, and its Laminar handlers and bindings don't run until the callback has run. Within microtasks (plain Lit), nothing is observable. During longer waits (a lazily loaded component definition), the user can see stale content, and native input still works, so uncontrolled state (e.g. a text input's value) can drift from what bindings would set.
+- **Kept static items can mount in a different order** than with sync readiness, if the new list reorders them. The DOM order ends up the same, and each item mounts exactly once, it's the order of mount callbacks that differs. With sync readiness, new items mount as they're inserted, then kept items in the spot's subscription order. With async readiness, new items and the kept items that the render moves mount as they're inserted or moved, in render order, and the other kept items mount on un-park, in DOM order. E.g. `List(a, b, c)`, then `List(c, a, d)` on remount, mounts `d, a, c` with sync readiness, and `c, d, a` with async readiness. Lists whose kept items are never reordered mount in the same order either way. Accepted: matching the sync order would need the render to own its content with the parking owner, a wide change in the inserter algorithms, for a narrow case.
+
+Pinned by `OnMountInsertAsyncSpec` (readiness controlled by the test) and `OnMountInsertAsyncPromiseSpec` (a real `updateComplete` promise).
 
 ### The `setNextInserterType` invariant
 Whenever there is no trailing sentinel, `contentMap` holds **at most one** node. The guard in `setNextInserterType` throws if we ever switch to a trailing-sentinel type while lacking a trailing sentinel but already holding >1 content node (we wouldn't know where the pre-existing content ends). This is structurally unreachable via the public API; `InserterInvariantSpec` pins both the near-miss safety and the white-box guard firing.
@@ -187,7 +253,7 @@ Whenever there is no trailing sentinel, `contentMap` holds **at most one** node.
 
 | Inserter | Trailing sentinel? | contentMap entries | Notes |
 |---|---|---|---|
-| `child <--`, `text <--`, `text.maybe <--`, plain `ChildNode`, `SlottableChildInserter` | No (unless made a list item → sticky) | 0 or 1 | `ChildType`. Single-node fast paths. Only elements are slotted — text and comment nodes never are (§9). |
+| `child <--`, `text <--`, `text.maybe <--`, plain `ChildNode`, `SlottableChildInserter` | No (unless made a list item → sticky) | 0 or 1 | `SimpleType$`. Single-node fast paths. Only elements are slotted — text and comment nodes never are (§9). |
 | `children <--`, static `Seq[Node]` (`SlottableChildrenInserter`) | Yes | 0..n | `ChildrenType`. Diffed by `updateChildren`. |
 | `children.command <--` | Yes | 0..n | `ChildrenCommandType`. Imperative; builds DOM out of map order; tracked in `contentMap` but cleared when taking over a non-command type. |
 
@@ -195,6 +261,7 @@ Special cases:
 
 - **`SlottableChildrenInserter` is the only non-`DiffableInserter`.** It has no stable unique identity (no sentinel, first content node not unique), so it stays transparent to diffing: it writes its nodes _individually_ into the map (as bare nodes, or `SlottableChildInserter` wrappers if slotted) rather than itself. The diff then handles them as ordinary nodes. `NestedInsertersSpec` "static seq item" and the mutable-collection resilience test cover it.
 - **`SlottableChildInserter`'s `stableFirstNode` is an intentional abstraction leak** — it equals the wrapped node's `ref`, colliding with the bare `ChildNode`'s identity. Tolerated because the only difference is the slot, and `updateChildren`'s same-inserter branch always re-applies the incoming inserter's slot for exactly this reason.
+- **A `DynamicInserter`'s slotted views share its identity the same way.** `withSlotName` returns a new `DynamicInserter` over the same `DynamicInserter.Core` (`insertFn`, sentinel, current group), with its own slot name. So all views have the same `stableFirstNode`, and placing any of them places the one group. Each view's methods resolve the slot from that view's own slot name.
 - **`text <--` reuses `ChildInserter.switchToChild`** for structural changes but updates `textContent` in place on subsequent same-node emissions (no node churn).
 
 ---
@@ -215,7 +282,7 @@ Slotting applies to elements only. The other node types opt out explicitly:
 
 There are two independent mechanisms:
 
-1. **`Slot(name)(...)`** — the web-component slot destination. `Slot.apply` copies each inserter with `withSlotName(name)`, so on insertion the destination applies `name` to the child (`applySlot`). Call this the _Slot-applied_ slot; the element records it in `_appliedSlotName`.
+1. **`Slot(name)(...)`** — the web-component slot destination. `Slot.apply` makes a slotted view of each inserter with `withSlotName(name)` (same identity as the inserter, §8), so on insertion the destination applies `name` to the child (`applySlot`). Call this the _Slot-applied_ slot; the element records it in `_appliedSlotName`.
 2. **`slot := "x"` / `slot <-- signal`** — the user setting the `slot` attribute directly. `SlotHtmlProp.set` writes the attribute AND calls `forgetAppliedSlotName()`, clearing `_appliedSlotName` so the Slot no longer regards itself as the manager.
 
 **Between these two it is last-write-wins** (`ReactiveElement._appliedSlotName` scaladoc says so explicitly; `SlotAttributeStealingSpec` pins it — "Ownership is last-write-wins, like element-stealing"). Concretely:
@@ -230,7 +297,8 @@ Distinct from the last-write-wins contest above: when a slot could come from an 
 ### Persistence and live-span re-slotting
 
 - A dynamic inserter's slot is **persistent**, not just applied to current content: it is stored on the context (`currentSlotName`) so future emissions are slotted the same way. A `NestedGroup` move resolves the destination list's slot against its own and stores the result, redirecting the inner inserter's future emissions.
-- Re-slotting on a move/diff reads the **live DOM span**, never `contentMap` — so a node that has left the span is never re-slotted out from under its new host. `NestedGroup.applySlot` iterates `currentContentInsertersFromDom` and skips departed nodes; `updateChildren`'s same-place branch also re-affirms slot, because a different wrapper may now slot the same node. Covered by `SlotSpec` "re-slotting a moved group re-slots only its live span, leaving a sibling-stolen node's slot with its new host" (a re-steal between two sibling `Slot`s hits `NestedGroup.applySlot` via `moveWithinDynamicList`'s same-parent branch).
+- Re-slotting on a move/diff reads the **live DOM span**, never `contentMap` — so a node that has left the span is never re-slotted out from under its new host. `NestedGroup.applySlot` iterates `currentContentInsertersFromDom` and skips departed nodes; `updateChildren`'s same-place branch also re-affirms slot, because a different wrapper may now slot the same node. Covered by `SlotSpec` "re-slotting a moved group re-slots only its live span, leaving a sibling-stolen node's slot with its new host" (a re-steal between two sibling `Slot`s hits `NestedGroup.applySlot` via `NestedGroup.moveTo`'s same-parent branch).
+- **A group's content is re-affirmed like a plain item.** Whenever a list places, re-places, or reconciles in place a dynamic inserter item (and whenever such a group is moved, within or across parents), `NestedGroup.applySlot` re-affirms the effective slot on every node of the group's live span, even if the slot name didn't change. So the last-write-wins contest above behaves the same whether an element is a direct list item or sits inside a nested group, and regardless of which move path was taken. There is deliberately no "slot name unchanged" shortcut: it would let a manual `slot :=` on a group's content survive a reconcile that restores it on a plain sibling. Protecting stolen nodes is the live-span walk's job, not the shortcut's. Pinned by `SlotAttributeStealingSpec` "a slotted-list reconcile re-asserts the Slot's slot over a manual override on a nested group's content".
 
 ---
 
@@ -241,6 +309,10 @@ Distinct from the last-write-wins contest above: when a slot could come from an 
 - **Issue #163 — moving an element between two sibling `child <--` bindings re-mounts in one direction only.** When one element is shown via one of two independent `child <--` bindings toggled by a single signal, whether the toggle re-mounts is _order-dependent_: the binding that GAINS the element must fire before the one that LOSES it for the transfer to be seamless. When the losing binding fires first, the element is detached to `None` (unmount) before re-attachment (mount). This is inherent to synchronous propagation order; a `delaySync` workaround only fixes one direction. Characterized (not "fixed") in `InserterMoveSpec` "CHARACTERIZATION (issue #163)". The `probe(addFirst=false)` remove-first re-mount in the REFERENCE test is the same underlying limitation.
 
 - **Re-wrapping a nested node into a NEW nested inserter can re-mount it.** `children <--` (nested `child <-- b`, a) → (a, NEW nested `child <-- b`): reconciliation removes the leaving item before it reaches the new one, and nothing is known about the new inserter's content until it subscribes, so b can't be kept (§3 "un-nesting"), and is unmounted, then mounted again. If the new inserter comes BEFORE the leaving item in the list, it takes b before the old item is removed, which is seamless. Fixing the general case would require deferring the teardown of leaving items until the end of reconciliation. Characterized in `InserterMoveSpec` "CHARACTERIZATION: re-wrapping a nested node…".
+
+### Known bugs
+
+None at the moment.
 
 ---
 
@@ -281,3 +353,4 @@ When touching inserter code, check the change against these:
 5. Does it preserve the **`setNextInserterType` invariant** and sentinel bookkeeping (§7)?
 6. Does it keep **innermost-slot-wins** and slot persistence (§9)?
 7. Are new behaviours (especially teardown/swap **ordering**) pinned with `EventTracker` assertions and `#Note` comments per `notes/Testing.md`?
+8. Does every node an inserter places get the inserter's **sentinel as its owner** (§2 "Ownership", §5)? Static placement uses the element.

@@ -2,7 +2,7 @@ package com.raquo.laminar.inserters
 
 import com.raquo.laminar.domapi.DomApi
 import com.raquo.laminar.modifiers.RenderableNode
-import com.raquo.laminar.nodes.{ChildNode, ParentNode, ReactiveElement}
+import com.raquo.laminar.nodes.{ChildNode, OwnerNode, ParentNode, ReactiveElement, SentinelNode}
 import org.scalajs.dom
 import org.scalajs.dom.Node
 
@@ -16,8 +16,9 @@ import scala.scalajs.js.|
   *
   * In theory, ReactiveElement could become Slottable to avoid the need for
   * this wrapper, however this seems undesirable as the slot is a property
-  * of the insertion point / mechanism, not the node. And Slottable-s are
-  * copyable via [[Slottable.withSlotName]], which the elements can't be.
+  * of the insertion point / mechanism, not the node. And a Slottable creates
+  * slotted views of itself via [[Slottable.withSlotName]], which needs a
+  * wrapper for elements: this one, with the same identity as the element.
   *
   * Note that for slots, text nodes should not be allowed as they can not
   * be slotted. That restriction is implemented in the implicit conversion
@@ -50,12 +51,13 @@ with Slottable[SlottableChildInserter] {
   override def apply(element: ReactiveElement.Base): Unit = {
     DomApi.appendChild(
       parent = element,
+      owner = element,
       child = child,
       slotName = slotName
     )
   }
 
-  override private[laminar] def renderInContext(ctx: InsertContext): Unit = {
+  override private[laminar] def renderOnMount(ctx: InsertContext): Unit = {
     ChildInserter.switchToChild(
       maybeLastSeenChild = (),
       newChildNodeOpt = child,
@@ -66,12 +68,14 @@ with Slottable[SlottableChildInserter] {
 
   override private[laminar] def addToDynamicList(
     parent: ReactiveElement.Base,
+    listSentinelNode: SentinelNode,
     afterRef: dom.Node,
     listSlotName: String | Unit
   ): Unit = {
     // Cheap common case: a single static node is its own anchor + end, no sentinel.
     DomApi.insertChildAfter(
       parent = parent,
+      owner = listSentinelNode,
       newChild = child,
       referenceChildRef = afterRef,
       slotName = slotName.orElse(listSlotName) // own slot wins over the destination list's
@@ -80,9 +84,18 @@ with Slottable[SlottableChildInserter] {
 
   override private[laminar] def removeFromDynamicList(
     parent: ReactiveElement.Base,
-    keepNestedItem: dom.Node => Boolean // Unused – no nested items to keep
+    keepNestedItem: dom.Node => Boolean, // Unused – no nested items to keep
+    newKeptItemOwner: OwnerNode.Base // Unused – no kept items
   ): Unit = {
     DomApi.removeChild(parent = parent, child = child)
+  }
+
+  override private[laminar] def transferToOwner(owner: OwnerNode.Base): Unit = {
+    child.transferToOwner(owner)
+  }
+
+  override private[laminar] def isOwnedBy(owner: OwnerNode.Base): Boolean = {
+    child.isOwnedBy(owner)
   }
 
   override def withSlotName(newSlotName: String): SlottableChildInserter = {

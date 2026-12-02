@@ -15,7 +15,7 @@ object ChildInserter {
     renderable: RenderableNode[Component],
     initialSlotName: String | Unit
   ): DynamicInserter = {
-    new DynamicInserter(
+    DynamicInserter(
       insertFn = (ctx, owner) => {
         var maybeLastSeenChild: js.UndefOr[ChildNode.Base] = js.undefined
         childSource.foreach { newComponent =>
@@ -43,24 +43,25 @@ object ChildInserter {
     // swap has a single, predictable lifecycle ordering regardless of what it's switching from.
     newChildNodeOpt.fold {
       // Nothing to render – just clean up whatever was there before.
-      ctx.clearPreviousInserterContent(
-        replaceContentMapWithSingleNode = js.undefined,
-        nextInserterType = InserterType.ChildType
-      )
+      ctx.removeAllContent(nextInserterType = InserterType.SimpleType)
     } { newChildNode =>
       maybeLastSeenChild
-        .filter(_.ref == ctx.sentinelNode.ref.nextSibling) // Assert that the prev child node was not moved. Note: nextSibling could be null
+        .filter { prev =>
+          // Assert that the prev child node is still there, and was not stolen by someone else.
+          // Even if it's in the same place in the DOM, if someone else moved it e.g. using
+          // .amend(), it is now outside of the purview of this inserter, and should be left alone.
+          // Note: nextSibling could be null
+          prev.ref == ctx.sentinelNode.ref.nextSibling && ctx.isOwnContent(prev)
+        }
         .fold {
           // Anything that does exist in the DOM, is not ours. Clean it up first.
-          // The previous content may already contain newChildNode (even nested inside
+          // The previous content may already contain `newChildNode` (even nested inside
           // one of its dynamic items) – if so, it's left in place, not unmounted.
-          ctx.clearPreviousInserterContent(
-            replaceContentMapWithSingleNode = newChildNode,
-            nextInserterType = InserterType.ChildType
-          )
+          ctx.removeAllContent(keepItem = newChildNode, nextInserterType = InserterType.SimpleType)
           // Render the new child (or move it into place, if it was retained above)
           DomApi.insertChildAfter(
             parent = ctx.currentParentNode,
+            owner = ctx.sentinelNode,
             newChild = newChildNode,
             referenceChildRef = ctx.sentinelNode.ref,
             slotName = slotName
@@ -71,6 +72,7 @@ object ChildInserter {
           // #Note: auto-distinction inside (`replaceChild` is a no-op if the nodes are equal)
           DomApi.replaceChild(
             parent = ctx.currentParentNode,
+            owner = ctx.sentinelNode,
             oldChild = lastSeenChild,
             newChild = newChildNode,
             slotName = slotName
@@ -79,10 +81,7 @@ object ChildInserter {
           // Usually there are none, There could be some if switching
           // from a multi-node inserter like `children <--` to `child <--`.
           // #TODO - would be nice if we could remove those before inserting the new node...
-          ctx.clearPreviousInserterContent(
-            replaceContentMapWithSingleNode = newChildNode,
-            nextInserterType = InserterType.ChildType
-          )
+          ctx.removeAllContent(keepItem = newChildNode, nextInserterType = InserterType.SimpleType)
         }
     }
   }

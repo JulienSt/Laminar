@@ -9,6 +9,7 @@ import com.raquo.laminar.utils.UnitSpec
 
 import scala.collection.mutable
 
+// #TODO: The assertions of subscription counts are not specific enough due to changes to node ownership hierarchy. We'll try to bring that back. WIP.
 class MountHooksSpec extends UnitSpec {
 
   it("onMountCallback infers precise type and provides implicit owner") {
@@ -193,7 +194,7 @@ class MountHooksSpec extends UnitSpec {
 
       mount(el)
 
-      expectNode(div.of("Hello ", sentinel, span.of("Nikita"), sentinel, " world"))
+      expectNode(div.of("Hello ", sentinel, sentinel, span.of("Nikita"), sentinel, sentinel, " world"))
       assert(numMountCalls == 1)
 
       numMountCalls = 0
@@ -202,7 +203,7 @@ class MountHooksSpec extends UnitSpec {
     withClue("first mounted event:") {
       nameVar.writer.onNext("Yan")
 
-      expectNode(div.of("Hello ", sentinel, span.of("Yan"), sentinel, div.of("Yan"), " world"))
+      expectNode(div.of("Hello ", sentinel, sentinel, span.of("Yan"), sentinel, sentinel, div.of("Yan"), " world"))
       assert(numMountCalls == 0)
     }
 
@@ -212,7 +213,7 @@ class MountHooksSpec extends UnitSpec {
 
       nameVar.writer.onNext("Igor") // Var updates, but element won't be populated until re-mounted
 
-      expectNode(el.ref, div.of("Hello ", sentinel, span.of("Yan"), sentinel, div.of("Yan"), " world"), "unmounted")
+      expectNode(el.ref, div.of("Hello ", sentinel, sentinel, span.of("Yan"), sentinel, sentinel, div.of("Yan"), " world"), "unmounted")
       assert(numMountCalls == 0)
     }
 
@@ -224,7 +225,7 @@ class MountHooksSpec extends UnitSpec {
       nameVar.writer.onNext("Igor2") // this value will be resurrected when remounting, and DOM nodes will be fine
       owner.killSubscriptions()
 
-      expectNode(el.ref, div.of("Hello ", sentinel, span.of("Yan"), sentinel, div.of("Yan"), " world"), "unmounted")
+      expectNode(el.ref, div.of("Hello ", sentinel, sentinel, span.of("Yan"), sentinel, sentinel, div.of("Yan"), " world"), "unmounted")
       assert(numMountCalls == 0)
       assert(signal.now() == "Igor2")
     }
@@ -233,7 +234,7 @@ class MountHooksSpec extends UnitSpec {
 
       mount(el)
 
-      expectNode(div.of("Hello ", sentinel, span.of("Igor2"), sentinel, div.of("Yan"), " world"))
+      expectNode(div.of("Hello ", sentinel, sentinel, span.of("Igor2"), sentinel, sentinel, div.of("Yan"), " world"))
       assert(numMountCalls == 1)
 
       numMountCalls = 0
@@ -242,7 +243,7 @@ class MountHooksSpec extends UnitSpec {
     withClue("first event after re-mounting:") {
       nameVar.writer.onNext("Elan")
 
-      expectNode(div.of("Hello ", sentinel, span.of("Elan"), sentinel, div.of("Elan"), " world"))
+      expectNode(div.of("Hello ", sentinel, sentinel, span.of("Elan"), sentinel, sentinel, div.of("Elan"), " world"))
       assert(numMountCalls == 0)
     }
   }
@@ -298,7 +299,7 @@ class MountHooksSpec extends UnitSpec {
     // - onMountBind,
     // - title <-- signal
     // Note that el's pilot sub is owned by el's parent, not el.
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 2
   }
 
   it("onMountInsert child cancels previous dynamic subscriptions on unmount") {
@@ -348,14 +349,16 @@ class MountHooksSpec extends UnitSpec {
     assert(numBindCalls == 10)
     assert(numSignalCalls == 1)
 
-    assert(el.ref.childNodes.length == 4) // Checks that onMountInsert properly discards of old items
+    assert(el.ref.childNodes.length == 5) // Checks that onMountInsert properly discards of old items
 
-    // 2 subs:
-    // - onMountInsert,
-    // - child's pilot subscription
-    // Note: with onMountInsert, `child <-- signal` does NOT create its own dynamic subscription
+    // 5 subs:
+    // - onMountInsert's sentinel's pilot subscription, and in that sentinel:
+    //   - onMountInsert itself
+    //   - `child <-- signal`'s sentinel's pilot subscription, and in that sentinel:
+    //     - the `child <-- signal` subscription itself
+    //     - child's pilot subscription
     // Note: el's pilot sub is owned by el's parent, not el.
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
   }
 
   it("onMountInsert children cancels previous dynamic subscriptions on unmount") {
@@ -405,12 +408,15 @@ class MountHooksSpec extends UnitSpec {
     assert(numBindCalls == 10)
     assert(numSignalCalls == 1)
 
-    // 4 subs:
-    // - onMountInsert,
-    // - 3x subs, for each child's pilot subscription
-    // Note: with onMountInsert, `children <-- signal` does NOT create its own dynamic subscription
+
+    // 7 subs:
+    // - onMountInsert's sentinel's pilot subscription, and in that sentinel:
+    //   - onMountInsert itself
+    //   - `children <-- signal`'s sentinel's pilot subscription, and in that sentinel:
+    //     - the `children <-- signal` subscription itself
+    //     - 3x subs, for each child's pilot subscription
     // Note: el's pilot sub is owned by el's parent, not el.
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 4
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 7
   }
 
   it("onMountInsert switches between different types of inserters (signals)") {
@@ -467,18 +473,27 @@ class MountHooksSpec extends UnitSpec {
 
     mount("onMountInsert child <--:", el)
 
-    // 4 subs:
-    // - child element pilot sub (from dynamicInserter)
-    // - child element pilot sub (from children <-- zChildrenSignal)
-    // - onMountInsert itself
-    // - children <-- zChildrenSignal
-    // Note: with onMountInsert, `dynamicInserter` does NOT create its own dynamic subscription
+    // The 6 fixed subs, SAME THROUGHOUT THIS TEST:
+    // - onMountInsert's sentinel's pilot sub, and in that sentinel:
+    //   - onMountInsert itself
+    //   - dynamicInserter's sentinel's pilot sub, and in that sentinel:
+    //     - the dynamicInserter subscription itself
+    // - `children <-- zChildrenSignal`'s sentinel's pilot sub, and in that sentinel:
+    //   - the `children <-- zChildrenSignal` subscription itself
+
+    // 8 subs:
+    // - 6 fixed subs (see above)
+    // - plus one pilot sub per content element:
+    //   - 1 from dynamicInserter
+    //   - 1 from `children <-- zChildrenSignal`.
+    //
     // Note: el's own pilotSubscription is owned by el's parent, not el itself
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 4
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 8
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         span of "x1",
         sentinel,
@@ -494,13 +509,13 @@ class MountHooksSpec extends UnitSpec {
 
     zChildrenIx.set(2)
 
-    // Added one sub:
-    // - Child element pilot sub (now we have 2 children instead of 1 from children <-- zChildrenSignal)
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 5
+    // 6 fixed (see above) + 1 from dynamicInserter + 2 from zChildrenSignal
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 9
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         span of "x2",
         sentinel,
@@ -521,13 +536,13 @@ class MountHooksSpec extends UnitSpec {
 
     mount("onMountInsert child <-- AGAIN:", el)
 
-    // Added one sub:
-    // - Child element pilot sub (now we have 3 children instead of 1 from children <-- zChildrenSignal)
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 6
+    // 6 fixed (see above) + 1 from dynamicInserter + 3 from zChildrenSignal
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 10
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         span of "x3",
         sentinel,
@@ -547,11 +562,13 @@ class MountHooksSpec extends UnitSpec {
 
     mount("onMountInsert SWITCH to children <--:", el)
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 6
+    // 6 fixed (see above) + 1 from dynamicInserter + 3 from zChildrenSignal
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 10
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         div of "y1/1",
         sentinel,
@@ -568,13 +585,13 @@ class MountHooksSpec extends UnitSpec {
 
     yChildrenIx.set(2)
 
-    // Added one sub:
-    // - Child element pilot sub (now we have 3 children instead of 1 from dynamicInserter (child <-- yChildrenSignal))
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 7
+    // 6 fixed (see above) + 2 from dynamicInserter + 3 from zChildrenSignal
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 11
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         div of "y1/2",
         div of "y2/2",
@@ -592,13 +609,13 @@ class MountHooksSpec extends UnitSpec {
 
     zChildrenIx.set(2)
 
-    // Removed one sub:
-    // - Child element pilot sub (now we have 2 children instead of 3 from children <-- zChildrenSignal)
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 6
+    // 6 fixed (see above) + 2 from dynamicInserter + 2 from zChildrenSignal
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 10
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         div of "y1/2",
         div of "y2/2",
@@ -619,13 +636,13 @@ class MountHooksSpec extends UnitSpec {
 
     mount("onMountInsert SWITCH BACK to child <--:", el)
 
-    // Removed one sub:
-    // - Child element pilot sub (now we have 1 child instead of 2 from dynamicInserter)
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 5
+    // 6 fixed (see above) + 1 from dynamicInserter + 2 from zChildrenSignal
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 9
 
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         span of "x3",
         sentinel,
@@ -689,15 +706,18 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         " world"
       )
     )
 
-    // 1 subs:
-    // - onMountInsert itself
-    // Note: with onMountInsert, `dynamicInserter` does NOT create its own dynamic subscription
+    // 4 fixed subs throughout this test, plus one pilot sub per content element (none yet):
+    // - onMountInsert's sentinel's pilot subscription, and in that sentinel:
+    //   - onMountInsert itself
+    //   - dynamicInserter's sentinel's pilot subscription, and in that sentinel:
+    //     - the dynamicInserter subscription itself
     // (Note: el's own pilotSubscription is owned by el's parent, not el itself)
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 1
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 4
 
     // --
 
@@ -707,12 +727,13 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         span of "x1",
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // --
 
@@ -726,12 +747,13 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         span of "x1",
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // --
 
@@ -741,13 +763,14 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/1",
         sentinel,
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // --
 
@@ -757,6 +780,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/2",
         div of "y2/2",
         sentinel,
@@ -764,7 +788,7 @@ class MountHooksSpec extends UnitSpec {
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 3
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 6
 
     // -- unmount and re-mount: children <-- inserter elements are retained.
 
@@ -776,6 +800,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/2",
         div of "y2/2",
         sentinel,
@@ -783,7 +808,7 @@ class MountHooksSpec extends UnitSpec {
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 3
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 6
 
     // -- switching from `children <-- stream` with 2 elements to `child <-- stream`
 
@@ -797,6 +822,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/2",
         div of "y2/2",
         sentinel,
@@ -804,7 +830,7 @@ class MountHooksSpec extends UnitSpec {
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 3
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 6
 
     // --
 
@@ -814,12 +840,13 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         span of "x2",
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // -- unmounting and re-mounting: child element is retained
 
@@ -831,12 +858,13 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         span of "x2",
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // -- switching back to children <-- stream
 
@@ -850,12 +878,13 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         span of "x2",
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // --
 
@@ -865,13 +894,14 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/1",
         sentinel,
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // -- switch back to child <-- stream, but now children <-- inserter has only emitted a list of one child
 
@@ -885,13 +915,14 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/1",
         sentinel,
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     // --
 
@@ -901,12 +932,13 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         span of "x3",
         " world"
       )
     )
 
-    ReactiveElement.numDynamicSubscriptions(el) shouldBe 2
+    ReactiveElement.numDynamicSubscriptions(el, includeInserters = true) shouldBe 5
 
     assert(numModCalls == 1)
     assert(numBindCalls == 7)
@@ -944,6 +976,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "c1",
         div of "c2",
         sentinel,
@@ -964,6 +997,7 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         span of "x1",
         " world"
@@ -1009,6 +1043,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         " world"
       )
     )
@@ -1025,6 +1060,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         " world"
       )
     )
@@ -1036,6 +1072,7 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         div of "y1/1",
         sentinel,
@@ -1050,6 +1087,7 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         div of "y1/2",
         div of "y2/2",
@@ -1070,6 +1108,7 @@ class MountHooksSpec extends UnitSpec {
       div of (
         "Hello ",
         sentinel,
+        sentinel,
         div of "y1/2",
         div of "y2/2",
         sentinel,
@@ -1084,9 +1123,7 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
-        // Note: `text <--` keeps the sentinel it adopted from the previous
-        //  `children <--` inserter, and inserts its text node as a content node
-        //  after that sentinel (`text <--` always keeps a dedicated sentinel).
+        sentinel,
         sentinel,
         "x1",
         " world"
@@ -1100,6 +1137,7 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         "x2",
         " world"
@@ -1117,7 +1155,8 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
-        sentinel, // sentinel node still present (kept by the strict `text <--`, now reused by the children inserter)
+        sentinel,
+        sentinel,
         "x2",
         " world"
       )
@@ -1130,6 +1169,7 @@ class MountHooksSpec extends UnitSpec {
     expectNode(
       div of (
         "Hello ",
+        sentinel,
         sentinel,
         div of "y1/3",
         div of "y2/3",
@@ -1475,7 +1515,7 @@ class MountHooksSpec extends UnitSpec {
     val caught = intercept[Exception] {
       bus.events.addObserver(observer)(using internalOwner)
     }
-    assert(caught.getMessage == "Attempting to use owner of unmounted element: section#fullSection > main > div.divClass > span#someSpan")
+    assert(caught.getMessage == "Attempting to use owner of unmounted `element`: section#fullSection > main > div.divClass > span#someSpan")
 
     bus.writer.onNext(4)
 

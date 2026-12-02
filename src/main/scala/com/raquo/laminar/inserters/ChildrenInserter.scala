@@ -5,7 +5,7 @@ import com.raquo.ew.JsMap
 import com.raquo.laminar
 import com.raquo.laminar.domapi.DomApi
 import com.raquo.laminar.modifiers.{RenderableInserter, RenderableSeq}
-import com.raquo.laminar.nodes.{ChildNode, ReactiveElement}
+import com.raquo.laminar.nodes.{ChildNode, ReactiveElement, SentinelNode}
 import org.scalajs.dom
 
 import scala.collection.immutable
@@ -25,7 +25,7 @@ object ChildrenInserter {
     renderableInserter: RenderableInserter[Component],
     initialSlotName: String | Unit
   ): DynamicInserter = {
-    new DynamicInserter(
+    DynamicInserter(
       insertFn = (ctx, owner) => {
         childrenSource.foreach { components =>
           switchToChildren(
@@ -53,7 +53,7 @@ object ChildrenInserter {
       renderable = renderable,
       prevContentMap = ctx.contentMap,
       listParentNode = ctx.currentParentNode,
-      listSentinelNodeRef = ctx.sentinelNode.ref,
+      listSentinelNode = ctx.sentinelNode,
       listTrailingSentinelRef = ctx.trailingSentinelNodeOpt.map(_.ref),
       slotName = slotName
     )
@@ -65,7 +65,7 @@ object ChildrenInserter {
     renderable: RenderableInserter[Component], // avoids the need to create intermediate collection from `nextItems`
     prevContentMap: JsMap[dom.Node, DiffableInserter],
     listParentNode: ReactiveElement.Base, // parent node of the children list
-    listSentinelNodeRef: dom.Comment, // sentinel node of the children list
+    listSentinelNode: SentinelNode, // sentinel node of the children list; owner of children nodes
     listTrailingSentinelRef: dom.Comment | Unit, // trailing sentinel marking the end of the list's content
     slotName: String | Unit
   ): JsMap[dom.Node, DiffableInserter] = {
@@ -86,8 +86,8 @@ object ChildrenInserter {
     // Iteration state
     var index: Int = 0
     var currentItemCount: Int = prevContentMap.size
-    var afterRef: dom.Node = listSentinelNodeRef // last DOM node of the last placed item
-    var prevItemRef: dom.Node = listSentinelNodeRef.nextSibling
+    var afterRef: dom.Node = listSentinelNode.ref // last DOM node of the last placed item
+    var prevItemRef: dom.Node = listSentinelNode.ref.nextSibling
 
     // Advance the cursor past the node at `prevItemRef`: remove it if we track it (adjusting the
     // count), otherwise report it as an external intruder and step over it – left in the DOM and
@@ -106,7 +106,8 @@ object ChildrenInserter {
         // @Note: DOM update
         prevInserter.removeFromDynamicList(
           parent = listParentNode,
-          keepNestedItem = nextInsertersMap.has
+          keepNestedItem = nextInsertersMap.has,
+          newKeptItemOwner = listSentinelNode
         )
         prevItemRef = nextPrevItemRef
         currentItemCount -= 1
@@ -120,15 +121,17 @@ object ChildrenInserter {
 
       if (index >= currentItemCount) {
         // Overflow – we've consumed all previous items:
-        // Just insert nextInserter at the cursor (or move it there if this inserter it was previously in the list)
-        if (foundInserterInPrevMap) {
-          // @Note: DOM update
-          nextInserter.moveWithinDynamicList(listParentNode, afterRef, slotName)
-        } else {
+        // Just insert nextInserter at the cursor
+        if (!foundInserterInPrevMap) {
           currentItemCount += 1
-          // @Note: DOM update
-          nextInserter.addToDynamicList(listParentNode, afterRef, slotName)
         }
+        // @Note: DOM update
+        nextInserter.addToDynamicList(
+          parent = listParentNode,
+          listSentinelNode = listSentinelNode,
+          afterRef = afterRef,
+          listSlotName = slotName
+        )
       } else {
         if (foundInserterInPrevMap) {
           if (nextInserter.stableFirstNode == prevItemRef) {
@@ -158,14 +161,24 @@ object ChildrenInserter {
             } else {
               // Still not in place – this is a MOVE, so we do NOT change the count.
               // @Note: DOM update
-              nextInserter.moveWithinDynamicList(listParentNode, afterRef, slotName)
+              nextInserter.addToDynamicList(
+                parent = listParentNode,
+                listSentinelNode = listSentinelNode,
+                afterRef = afterRef,
+                listSlotName = slotName
+              )
             }
           }
         } else {
           // Brand-new item – insert it at the cursor.
           currentItemCount += 1
           // @Note: DOM update
-          nextInserter.addToDynamicList(listParentNode, afterRef, slotName)
+          nextInserter.addToDynamicList(
+            parent = listParentNode,
+            listSentinelNode = listSentinelNode,
+            afterRef = afterRef,
+            listSlotName = slotName
+          )
         }
       }
 

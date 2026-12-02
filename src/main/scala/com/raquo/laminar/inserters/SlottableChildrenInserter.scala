@@ -42,6 +42,7 @@ class SlottableChildrenInserter(
       nodesToRender.foreach { node =>
         DomApi.appendChild(
           parent = element,
+          owner = element,
           child = node,
           slotName = slotName
         )
@@ -49,7 +50,7 @@ class SlottableChildrenInserter(
     }
   }
 
-  override private[laminar] def renderInContext(ctx: InsertContext): Unit = {
+  override private[laminar] def renderOnMount(ctx: InsertContext): Unit = {
     // A node is its own Inserter, so it renders as its own list item directly.
     ChildrenInserter.switchToChildren(
       nextItems = nodesToRender,
