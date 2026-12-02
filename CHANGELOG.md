@@ -2,7 +2,10 @@
 
 ## Unreleased (fork)
 
-* Laminar builds against the sibling Airstream fork.
+The fork is upstream Laminar as of 28 Nov 2026 (`3800dfc`), built against the sibling Airstream fork, with the corrections below. Upstream's owner model applies: a child records its owner next to its parent, dynamic content follows its inserter's leading sentinel, and the pilot subscription that mounts and unmounts a node lives in `ReactiveChildNode`, so elements and sentinels share the corrections listed here.
+
+* Laminar builds against the sibling Airstream fork. Upstream's fix of a subscription's activation state during an owner change relies on Airstream's `TransferableSubscription` tracking its own activation, which the Airstream fork contains.
+* A nested group whose inner source, while stopping because a list removes the group, moves the group into a mounted parent stays there, and its inserter starts again in the new place. Upstream stops the group's inserter for good before removing its content, which would leave the group dead in its new place.
 * When the outgoing child's unmount callback gives the incoming child to another parent,
   `child <--` leaves it there and only removes the outgoing child.
 * A custom element that moves itself in its connected callback is mounted only if it still
@@ -19,9 +22,7 @@
 * In a `child <--` swap whose outgoing element moves itself away or out of the tree in its
   unmount callback, the incoming element takes its place and the outgoing one stays where
   it went.
-* A nested group whose stopping source moves it into a mounted parent stays mounted there,
-  also when a list removes it. Put back into the list parent that removes it, it is still
-  removed.
+* A nested group whose stopping source moves it into a mounted parent while its parent unmounts mounts there once that unmount has completed: its content unmounts and mounts again, as an element moved by its own unmount callback does. Put back into the list parent that removes it, it is still removed.
 * `MathMlTag.jsTagName` is the lower-case name the browser reports for MathML elements.
 * `foreignHtmlElement` and `foreignSvgElement` with a tag accept an element created in another window's document.
   Such an element is not an instance of this window's classes; it is recognised by its namespace, as MathML elements are.
