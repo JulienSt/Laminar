@@ -418,4 +418,103 @@ class CompositeKeySpec extends UnitSpec {
       expectNode(div.of(cls is ""))
     }
   }
+
+  it("cls - any ASCII whitespace separates classes, like in HTML") {
+    val clsBus = new EventBus[String]
+
+    val el = div(
+      cls := "always\tstatic\n",
+      cls <-- clsBus.events
+    )
+    mount(el)
+
+    withClue("Static classes with tabs and newlines:") {
+      assert(el.ref.getAttribute("class") == "always static")
+    }
+
+    withClue("Reactive classes with tabs and newlines:") {
+      clsBus.emit(" foo\r\nbar ")
+      assert(el.ref.getAttribute("class") == "always static foo bar")
+    }
+
+    withClue("Classes separated by newlines in the DOM, e.g. by third party code:") {
+      el.ref.setAttribute("class", "always\n  static\n  external\tfoo bar")
+      clsBus.emit("foo baz")
+      assert(el.ref.getAttribute("class") == "always static external foo baz")
+    }
+  }
+
+  it("exportParts - whitespace around commas is ignored, like in HTML") {
+    val partsBus = new EventBus[String]
+
+    val el = div(
+      exportParts := " always , static ",
+      exportParts <-- partsBus.events
+    )
+    mount(el)
+
+    withClue("Static items with whitespace:") {
+      assert(el.ref.getAttribute("exportparts") == "always,static")
+    }
+
+    withClue("Reactive items with whitespace:") {
+      partsBus.emit("foo,\n bar")
+      assert(el.ref.getAttribute("exportparts") == "always,static,foo,bar")
+    }
+
+    withClue("Items with whitespace in the DOM, e.g. by third party code:") {
+      el.ref.setAttribute("exportparts", "always, static, external ,foo, bar")
+      partsBus.emit("foo, baz")
+      assert(el.ref.getAttribute("exportparts") == "always,static,external,foo,baz")
+    }
+
+    withClue("Whitespace inside an item is kept:") {
+      partsBus.emit("inner: outer")
+      assert(el.ref.getAttribute("exportparts") == "always,static,external,inner: outer")
+    }
+  }
+
+  it("svg rel - works on SVG links") {
+    val relBus = new EventBus[String]
+
+    val link = svg.a(
+      svg.href := "https://example.com",
+      svg.rel := "noopener",
+      svg.rel <-- relBus.events
+    )
+    mount(svg.svg(link))
+
+    withClue("Static item:") {
+      assert(link.ref.getAttribute("rel") == "noopener")
+    }
+
+    withClue("Reactive item:") {
+      relBus.emit("noreferrer")
+      assert(link.ref.getAttribute("rel") == "noopener noreferrer")
+    }
+
+    withClue("Reactive item replaced:") {
+      relBus.emit("nofollow")
+      assert(link.ref.getAttribute("rel") == "noopener nofollow")
+    }
+  }
+
+  it("svg partAttr - works on SVG elements") {
+    val partBus = new EventBus[String]
+
+    val path = svg.path(
+      svg.partAttr := "icon",
+      svg.partAttr <-- partBus.events
+    )
+    mount(svg.svg(path))
+
+    withClue("Static item:") {
+      assert(path.ref.getAttribute("part") == "icon")
+    }
+
+    withClue("Reactive item:") {
+      partBus.emit("active")
+      assert(path.ref.getAttribute("part") == "icon active")
+    }
+  }
 }

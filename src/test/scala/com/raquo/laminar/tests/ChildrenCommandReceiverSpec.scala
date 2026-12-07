@@ -5,6 +5,7 @@ import com.raquo.laminar.api.L._
 import com.raquo.laminar.domapi.{DomApi, DomError}
 import com.raquo.laminar.fixtures.TestableOwner
 import com.raquo.laminar.inserters.{CollectionCommand, DynamicInserter, InsertContext, Inserter}
+import com.raquo.laminar.nodes.SentinelNode
 import com.raquo.laminar.inserters.CollectionCommand.{Append, Insert, Prepend, Remove, RemoveAll, Replace, ReplaceAll}
 import com.raquo.laminar.utils.UnitSpec
 import org.scalajs.dom
@@ -436,7 +437,9 @@ class ChildrenCommandReceiverSpec extends UnitSpec {
       mount(el)
 
       // Drive the command inserter over a hand-built context so we can inspect its contentMap.
-      val ctx = InsertContext.reserveSpotContext(parentNode = el, ownerNode = el)
+      val sentinelNode = new SentinelNode
+      DomApi.appendChild(parent = el, owner = el, child = sentinelNode, slotName = ())
+      val ctx = InsertContext.unsafeMakeReservedSpotContext(sentinelNode, initialParentNode = el, initialSlotName = ())
       val inserter = children.command <-- commandBus.events
       inserter.unsafeRenderInContext(ctx, owner)
 
@@ -451,7 +454,7 @@ class ChildrenCommandReceiverSpec extends UnitSpec {
         errors.clear()
       }
 
-      withClue("no-op Replace (old node stolen away first):") {
+      withClue("failed Replace (old node stolen away first):") {
         commandBus.writer.onNext(Append(span1))
         assert(ctx.contentMap.has(span1.ref))
         // Steal span1 into another parent, so replaceChild can no longer find it here.
@@ -461,7 +464,13 @@ class ChildrenCommandReceiverSpec extends UnitSpec {
         assert(!ctx.contentMap.has(span2.ref)) // never inserted -> never tracked
         assert(!ctx.contentMap.has(span1.ref)) // stolen old node -> we drop our stale claim
         assert(span1.ref.parentNode == otherParent.ref) // thief keeps it
-        assertEquals(errors.size, 0)
+        // span2 had nowhere to go, which is likely a mistake, so it's reported.
+        assertEquals(errors.size, 1)
+        assertEquals(
+          errors.head.getMessage,
+          "NotOwnContent: CollectionCommand.Replace(`span`, `span`): old node not found in this inserter, so the new node was not inserted"
+        )
+        errors.clear()
       }
 
       withClue("no-op Remove (node stolen away first):") {
@@ -520,7 +529,10 @@ class ChildrenCommandReceiverSpec extends UnitSpec {
     withCollectedAirstreamErrors { errors =>
       commandBus.writer.onNext(Insert(x, atIndex = 99))
       assert(errors.size == 1, s"out-of-range Insert should report one error, got: ${errors.mkString("; ")}")
-      assert(errors.head.isInstanceOf[DomError])
+      assertEquals(
+        errors.head.getMessage,
+        "IndexOutOfBounds: CollectionCommand.Insert(`div`, atIndex = 99): index is out of bounds by 96, clamped to the end of the span"
+      )
     }
     expectChildren("index past the end clamps to append:", span of text0, span of text1, span of text2, div of text3)
     commandBus.writer.onNext(Remove(x))

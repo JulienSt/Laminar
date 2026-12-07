@@ -1,10 +1,6 @@
-# Writing tests (dynamic inserters & lifecycle)
+# Writing tests
 
 Conventions for tests in this suite.
-
-## Temporary notes (active now)
-- Don't write speculative tests. Add coverage for gaps identified in the plan
-  (`../test-review/REPORT.md`, `test-review/coverage-by-suite.md`).
 
 ## Framing
 
@@ -42,10 +38,15 @@ When a test expects an inserter to behave like something that already works (usu
 - For error-path behaviour, wrap the triggering emit in
   `withCollectedAirstreamErrors { errors => …; assert(errors.size == n) }` and assert on the
   collected errors rather than letting them rethrow.
+- Intruder reports (see [intruders.md](intruders.md)) are on in every test, and a test fails if it
+  produces reports it doesn't intercept. For intruder tests, wrap the triggering emit in
+  `withCollectedIntruders { intruders => …; assert(intruders.toList == List(x)) }`, asserting on
+  the exact intruder nodes. Use `withoutIntruderCallbacks { … }` to test Laminar's default,
+  where no intruder callbacks are registered.
 
 ## Ordering is empirical
 
-Exact teardown / swap order is behaviour worth pinning but not always obvious — e.g. `child <--` swaps **unmount-old-then-mount-new** (both self-replace and a takeover of a foreign span); `children <--` teardown walks the contentMap in **insertion order**, not current DOM order. Write your best guess, run the spec, and encode the order the failure reports, with a one-line // #Note: comment explaining it.
+Exact teardown / swap order is behaviour worth pinning but not always obvious — e.g. `child <--` swaps **unmount-old-then-mount-new** (both self-replace and a takeover of a foreign span); an inserter tears down its content in **DOM order**, but unmounting the parent element unmounts its children in the order that they joined their owner, which can differ from DOM order. Write your best guess, run the spec, and encode the order the failure reports, with a one-line // #Note: comment explaining it.
 
 ## Misc style
 

@@ -2,12 +2,11 @@ package com.raquo.laminar.inserters
 
 import com.raquo.airstream.core.EventStream
 import com.raquo.ew.JsSet
-import com.raquo.laminar.domapi.DomApi
+import com.raquo.laminar.domapi.{DomApi, DomError}
 import com.raquo.laminar.modifiers.RenderableNode
-import com.raquo.laminar.nodes.{ChildNode, CommentNode}
+import com.raquo.laminar.nodes.ChildNode
 import org.scalajs.dom
 
-import scala.scalajs.js
 import scala.scalajs.js.|
 
 /** Note: this is a low level inserter. It is the fastest one in certain cases,
@@ -116,7 +115,10 @@ object ChildrenCommandInserter {
         }
         if (stepsLeft != 0) {
           val clampedTo = if (atIndex >= 0) "end" else "start"
-          DomApi.maybeReportDomError(s"CollectionCommand.Insert(`${DomApi.debugNodeDescription(node.ref)}`, atIndex = ${atIndex}): index out of bounds by ${Math.abs(stepsLeft.toLong)}, clamped to the ${clampedTo} of the span.")
+          DomApi.maybeReportDomError(
+            DomError.IndexOutOfBounds,
+            s"CollectionCommand.Insert(${DomApi.quoteNode(node.ref)}, atIndex = ${atIndex}): index is out of bounds by ${Math.abs(stepsLeft.toLong)}, clamped to the ${clampedTo} of the span"
+          )
         }
         if (
           DomApi.insertChildBefore(
@@ -130,33 +132,42 @@ object ChildrenCommandInserter {
           ctx.contentMap.set(node.ref, node)
         }
 
+      // `Remove` and `Replace` only act on nodes that are still our content. A node that
+      // another inserter took from us may still be in the same parent (e.g. a sibling
+      // `child <--`), but it's not ours to remove or replace anymore.
+
       case CollectionCommand.Remove(node) =>
-        DomApi.removeChild(
-          parent = ctx.currentParentNode,
-          child = node
-        )
-        // `removeChild` failed because the `node` isn't there.
-        // So, it's safe to .delete from the map regardless of the reason.
+        if (ctx.isOwnContent(node)) {
+          DomApi.removeChild(
+            parent = ctx.currentParentNode,
+            child = node
+          )
+        }
+        // Either way, the node is not in our content anymore.
         ctx.contentMap.delete(node.ref)
 
       case CollectionCommand.Replace(oldNode, newNode) =>
-        if (
-          DomApi.replaceChild(
-            parent = ctx.currentParentNode,
-            owner = ctx.sentinelNode,
-            oldChild = oldNode,
-            newChild = newNode,
-            slotName = ctx.currentSlotName
+        if (ctx.isOwnContent(oldNode)) {
+          if (
+            DomApi.replaceChild(
+              parent = ctx.currentParentNode,
+              owner = ctx.sentinelNode,
+              oldChild = oldNode,
+              newChild = newNode,
+              slotName = ctx.currentSlotName
+            )
+          ) {
+            ctx.contentMap.delete(oldNode.ref)
+            ctx.contentMap.set(newNode.ref, newNode)
+          }
+        } else {
+          // The old node was removed, or taken by someone else, so the new node has nowhere
+          // to go. That's likely a mistake, so we report it, unlike a `Remove` of such a node.
+          ctx.contentMap.delete(oldNode.ref)
+          DomApi.maybeReportDomError(
+            DomError.NotOwnContent,
+            s"CollectionCommand.Replace(${DomApi.quoteNode(oldNode.ref)}, ${DomApi.quoteNode(newNode.ref)}): old node not found in this inserter, so the new node was not inserted"
           )
-        ) {
-          ctx.contentMap.delete(oldNode.ref)
-          ctx.contentMap.set(newNode.ref, newNode)
-        } else if (!oldNode.maybeParent.contains(ctx.currentParentNode)) {
-          // Replace failed for some reason, AND the old node is not found anymore. So:
-          //  - old node must have been stolen or externally moved, and
-          //  - new node must have failed insertion
-          // In this case, we need to remove oldNode from the contentMap.
-          ctx.contentMap.delete(oldNode.ref)
         }
 
       case CollectionCommand.RemoveAll =>

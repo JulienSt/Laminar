@@ -1,5 +1,5 @@
 /** Versions of compile-time dependencies */
 object ProjectVersions {
 
-  val ScalaDomTypes = "19.0.2"
+  val ScalaDomTypes = "20.0.0-M1"
 }

@@ -6,7 +6,7 @@ object Versions {
 
   // -- Dependencies --
 
-  val Ew = "0.3.1"
+  val Ew = "0.3.2"
 
   // Note: Scala DOM Types is a compile-time dependency now,
   // see its version in project/project/ProjectVersions.scala

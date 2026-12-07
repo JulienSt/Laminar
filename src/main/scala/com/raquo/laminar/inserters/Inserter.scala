@@ -60,13 +60,15 @@ trait DiffableInserter extends Inserter {
     * @param listSentinelNode the node whose lifecycle this item will follow – the list's sentinel.
     * @param afterRef         the raw DOM node under `parent` after which this inserter's nodes
     *                         should be inserted.
+    * @return Whether the item was placed. If not, the placement was refused (the DOM error is
+    *         reported, e.g. an element moved into its own descendant), and nothing changed.
     */
   private[laminar] def addToDynamicList(
     parent: ReactiveElement.Base,
     listSentinelNode: SentinelNode,
     afterRef: dom.Node,
     listSlotName: String | Unit
-  ): Unit
+  ): Boolean
 
   /** This is the inserter equivalent of calling `setParent(None)` for each of its nodes:
     * This inserter's nodes are removed from the parent, their subscriptions cleaned up,
@@ -193,7 +195,10 @@ class DynamicInserter private (
       //  - If we previously rendered another dynamic inserter in this spot, its group,
       //    with its content.
       //  - Otherwise, the spot's own content (static nodes, if any).
-      val newGroupPlacement = ctx.ownedContentMapItemForNode(spotSentinelRef.nextSibling) match {
+      val newGroupPlacement = ctx.contentMapItem(
+        node = spotSentinelRef.nextSibling,
+        checkOwnership = ctx.trailingSentinelNodeOpt.isEmpty
+      ) match {
         case prev: DynamicInserter => NestedGroup.TakeOverGroup(prev.releaseGroup()) // #Note: side effect
         case _ => NestedGroup.TakeOverContent(ctx)
       }
@@ -251,6 +256,8 @@ class DynamicInserter private (
     * placement, or MOVING it seamlessly (no re-mounting) if this inserter already lives
     * somewhere – applied to an element, as a `children <--` list item, or in an
     * `onMountInsert` spot.
+    *
+    * @return Whether the group was placed – see [[DiffableInserter.addToDynamicList]].
     */
   private def createOrMoveGroup(
     parent: ReactiveElement.Base,
@@ -258,7 +265,7 @@ class DynamicInserter private (
     afterRefOpt: js.UndefOr[dom.Node],
     newSlotName: String | Unit,
     asListItem: Boolean
-  ): Unit = {
+  ): Boolean = {
     core.nestedGroupOpt.fold(
       ifEmpty = {
         createGroup(
@@ -280,23 +287,31 @@ class DynamicInserter private (
     }
   }
 
+  /** @return Whether the group was created – see [[DiffableInserter.addToDynamicList]]. */
   private def createGroup(
     parent: ReactiveElement.Base,
     owner: OwnerNode.Base,
     placement: NestedGroup.InitialPlacement,
     newSlotName: String | Unit,
     asListItem: Boolean
-  ): Unit = {
-    core.nestedGroupOpt = new NestedGroup(
-      sentinelNode = core.sentinelNode,
-      insertFn = core.insertFn
-    )(
-      initialParent = parent,
-      initialOwner = owner,
-      initialPlacement = placement,
-      initiallyRequiresTrailingSentinel = asListItem,
-      initialSlotName = newSlotName
-    )
+  ): Boolean = {
+    // The only DOM operation that could fail here is placing the leading sentinel,
+    // so we check its reference node before the group adopts any content.
+    if (placement.afterRef.forall(NestedGroup.canInsertAfterRef(parent, _))) {
+      core.nestedGroupOpt = new NestedGroup(
+        sentinelNode = core.sentinelNode,
+        insertFn = core.insertFn
+      )(
+        initialParent = parent,
+        initialOwner = owner,
+        initialPlacement = placement,
+        initiallyRequiresTrailingSentinel = asListItem,
+        initialSlotName = newSlotName
+      )
+      true
+    } else {
+      false
+    }
   }
 
   /** Forget our group, for another inserter's group to take it over in place –
@@ -338,7 +353,7 @@ class DynamicInserter private (
     listSentinelNode: SentinelNode,
     afterRef: dom.Node,
     listSlotName: String | Unit
-  ): Unit = {
+  ): Boolean = {
     // Own slot wins over the destination list's slot (innermost `Slot` wins).
     val newSlotName = slotName.orElse(listSlotName)
     // On first placement, or re-placement after our group was torn down (e.g. a list
@@ -374,26 +389,17 @@ class DynamicInserter private (
       throw new Exception("Can not removeFromDynamicList: nested group not found (addToDynamicList was not called first). This is a bug in Laminar.")
     )
     if (group.leadingSentinel.ref.parentNode == parent.ref) {
-      // This list still hosts the group's span – a genuine removal – #Note: probably – see below
+      // This list still hosts the group's span – a genuine removal, unless the group's
+      // stopping source moves it away, see NestedGroup.removeFromParent.
       if (group.removeFromParent(keepNestedItem, newKeptItemOwner)) {
         core.nestedGroupOpt = js.undefined
       }
     } else {
-      // The group was already moved to a different parent, stolen by its new host, so there is
-      // nothing to remove here (like DomApi.removeChild is a no-op when the parent no longer
-      // contains the child).
-      // #Note: stealing can also happen without changing parent!
-      //  1. Thieving dynamic inserter could be a sibling of the original parent dynamic inserter
-      //  2. Thieving DYNAMIC inserter could be a CHILD of the original parent dynamic inserter
-      //      - even though there's logical (inserter) nesting, in the DOM, there is no extra
-      //        nesting, so the parents match.
-      // In both cases, we avoid the problem by not calling `removeFromDynamicList`:
-      //  1. The stolen node would be out of bounds of the original parent inserter in the DOM,
-      //     so we would not reach it through iteration in `updateChildren`... I think...
-      //  2. In `updateChildren` we basically only walk over the `stableFirstNode`-s of inserters,
-      //     calling those inserters' methods to manage their nodes inside. So we wouldn't call
-      //     `removeFromDynamicList` directly from `updateChildren` on a node that now sits inside
-      //     a child dynamic inserter – managing that node is now delegated to that child.
+      // Defensive only: like DomApi.removeChild, do nothing if the group is no longer here.
+      // Callers only reach a group through a node in their own span, so the group is always
+      // in `parent`. A stolen group is never reached at all, even when its thief is in the
+      // same parent: a sibling thief moved its span out of ours, and a child thief's span is
+      // stepped over whole, via its `lastNode`.
     }
   }
 

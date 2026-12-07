@@ -1,7 +1,7 @@
 package com.raquo.laminar.defs.complex
 
 import com.raquo.laminar.codecs.Codec
-import com.raquo.laminar.keys.{CompositeAttr, HtmlAttr}
+import com.raquo.laminar.keys.{CompositeAttr, GlobalAttr, HtmlAttr}
 import com.raquo.laminar.nodes.ReactiveElement
 
 trait ComplexGlobalKeys {
@@ -31,9 +31,40 @@ trait ComplexGlobalKeys {
     * semantics, such as p, rather than layering semantics on semantically
     * neutral elements, such as div role="paragraph".
     *
+    * To specify fallback roles, list them in one string, in order of preference,
+    * e.g. `role := "switch checkbox"`.
+    *
+    * Note: In Laminar, this is a plain attr rather than a composite one,
+    *       because token order matters for `role`.
+    *
     * See: [[http://www.w3.org/TR/role-attribute/#s_role_module_attributes @ W3.org]]
     */
-  lazy val role: CompositeAttr.Base = compositeAttr("role", separator = " ")
+  lazy val role: GlobalAttr[String] = GlobalAttr("role", Codec.stringAsIs)
+
+  /**
+    * This attribute names a relationship of the linked document to the current
+    * document. The attribute must be a space-separated list of the link types
+    * values. The most common use of this attribute is to specify a link to an
+    * external style sheet: the rel attribute is set to stylesheet, and the href
+    * attribute is set to the URL of an external style sheet to format the page.
+    *
+    * Applies to HTML `a`, `area`, `link` and `form` elements, and SVG `a` elements.
+    *
+    * See: [[https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/rel @ MDN]]
+    */
+  lazy val rel: CompositeAttr.Base = compositeAttr("rel", separator = " ")
+
+  /**
+    * This attribute contains the part name(s) which allow CSS to select and style
+    * specific elements in a shadow tree via the ::part pseudo-element.
+    *
+    * Applies to any element in a shadow tree, including SVG elements.
+    *
+    * See also: `exportParts`
+    *
+    * See: [[https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/part @ MDN]]
+    */
+  lazy val partAttr: CompositeAttr.Base = compositeAttr("part", separator = " ")
 
   /**
     * This class of attributes, called custom data attributes, allows proprietary

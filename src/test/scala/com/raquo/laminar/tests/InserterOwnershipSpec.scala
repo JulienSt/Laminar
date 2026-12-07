@@ -1,7 +1,7 @@
 package com.raquo.laminar.tests
 
 import com.raquo.laminar.api.L._
-import com.raquo.laminar.inserters.{InsertContext, Inserter}
+import com.raquo.laminar.inserters.{CollectionCommand, InsertContext, Inserter}
 import com.raquo.laminar.nodes.{ReactiveElement, SentinelNode}
 import com.raquo.laminar.utils.{EventTracker, UnitSpec}
 import org.scalajs.dom
@@ -550,6 +550,391 @@ class InserterOwnershipSpec extends UnitSpec {
         _.mounted("x"),
         _.rawEvent("host-callback")
       ).clear()
+    }
+  }
+
+  // -- An inserter leaves alone a node that another inserter in the same element took from it --
+
+  it("REFERENCE: children <-- leaves alone a node that a sibling inserter took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    tracker.clear()
+    val items = Var[List[Inserter]](List(e))
+    val takeE = Var(false)
+    val host = div(
+      children <-- items.signal,
+      child.maybe <-- takeE.signal.map(if (_) Some(e) else None)
+    )
+    mount(host)
+    tracker.assertEvents(_.mounted("e")).clear()
+
+    withClue("child.maybe <-- takes e:") {
+      takeE.set(true)
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e"))
+    }
+
+    withClue("the list drops e: e stays in child.maybe <--'s spot:") {
+      withCollectedAirstreamErrors { errors =>
+        items.set(Nil)
+        assert(errors.isEmpty, s"errors: ${errors.mkString("; ")}")
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e"))
+    }
+  }
+
+  it("children.command <-- Remove leaves alone a node that a sibling inserter took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    tracker.clear()
+    val bus = new EventBus[CollectionCommand[HtmlElement]]
+    val takeE = Var(false)
+    val host = div(
+      children.command <-- bus.events,
+      child.maybe <-- takeE.signal.map(if (_) Some(e) else None)
+    )
+    mount(host)
+
+    withClue("Append e, then child.maybe <-- takes e:") {
+      bus.emit(CollectionCommand.Append(e))
+      takeE.set(true)
+      tracker.assertEvents(_.mounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e"))
+    }
+
+    withClue("Remove e: e stays in child.maybe <--'s spot:") {
+      withCollectedAirstreamErrors { errors =>
+        bus.emit(CollectionCommand.Remove(e))
+        assert(errors.isEmpty, s"errors: ${errors.mkString("; ")}")
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e"))
+    }
+
+    withClue("e still follows child.maybe <--'s lifecycle:") {
+      takeE.set(false)
+      tracker.assertEvents(_.unmounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, emptyCommentNode))
+    }
+  }
+
+  it("children.command <-- Replace refuses to replace a node that a sibling inserter took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    val f = tracker.createSpan("f")
+    tracker.clear()
+    val bus = new EventBus[CollectionCommand[HtmlElement]]
+    val takeE = Var(false)
+    val host = div(
+      children.command <-- bus.events,
+      child.maybe <-- takeE.signal.map(if (_) Some(e) else None)
+    )
+    mount(host)
+
+    withClue("Append e, then child.maybe <-- takes e:") {
+      bus.emit(CollectionCommand.Append(e))
+      takeE.set(true)
+      tracker.assertEvents(_.mounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e"))
+    }
+
+    withClue("Replace(e, f): refused and reported, e stays in child.maybe <--'s spot:") {
+      withCollectedAirstreamErrors { errors =>
+        bus.emit(CollectionCommand.Replace(e, f))
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("old node not found in this inserter"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e"))
+    }
+
+    withClue("e still follows child.maybe <--'s lifecycle:") {
+      takeE.set(false)
+      tracker.assertEvents(_.unmounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, emptyCommentNode))
+    }
+  }
+
+  it("children.command <-- Remove leaves alone a node that its own enclosing list took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    tracker.clear()
+    val bus = new EventBus[CollectionCommand[HtmlElement]]
+    val command: Inserter = children.command <-- bus.events
+    val items = Var[List[Inserter]](List(command))
+    val host = div(children <-- items.signal)
+    mount(host)
+
+    withClue("Append e, then the enclosing list takes e:") {
+      bus.emit(CollectionCommand.Append(e))
+      items.set(List(command, e))
+      tracker.assertEvents(_.mounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e", sentinel))
+    }
+
+    withClue("Remove e: e stays in the list:") {
+      withCollectedAirstreamErrors { errors =>
+        bus.emit(CollectionCommand.Remove(e))
+        assert(errors.isEmpty, s"errors: ${errors.mkString("; ")}")
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e", sentinel))
+    }
+
+    withClue("e still follows the list's lifecycle:") {
+      items.set(List(command))
+      tracker.assertEvents(_.unmounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel))
+    }
+  }
+
+  it("children.command <-- Replace refuses to replace a node that its own enclosing list took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    val f = tracker.createSpan("f")
+    tracker.clear()
+    val bus = new EventBus[CollectionCommand[HtmlElement]]
+    val command: Inserter = children.command <-- bus.events
+    val items = Var[List[Inserter]](List(command))
+    val host = div(children <-- items.signal)
+    mount(host)
+
+    withClue("Append e, then the enclosing list takes e:") {
+      bus.emit(CollectionCommand.Append(e))
+      items.set(List(command, e))
+      tracker.assertEvents(_.mounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e", sentinel))
+    }
+
+    withClue("Replace(e, f): refused and reported, e stays in the list:") {
+      withCollectedAirstreamErrors { errors =>
+        bus.emit(CollectionCommand.Replace(e, f))
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("old node not found in this inserter"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e", sentinel))
+    }
+
+    withClue("RemoveAll leaves e alone:") {
+      bus.emit(CollectionCommand.RemoveAll)
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, span of "e", sentinel))
+    }
+
+    withClue("e still follows the list's lifecycle:") {
+      items.set(List(command))
+      tracker.assertEvents(_.unmounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel))
+    }
+  }
+
+  it("children.command <-- Remove leaves alone a node that a sibling item in its list took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    tracker.clear()
+    val bus = new EventBus[CollectionCommand[HtmlElement]]
+    val takeE = Var(false)
+    val host = div(
+      children <-- Val(List[Inserter](
+        children.command <-- bus.events,
+        child.maybe <-- takeE.signal.map(if (_) Some(e) else None)
+      ))
+    )
+    mount(host)
+
+    withClue("Append e, then the sibling child.maybe <-- takes e:") {
+      bus.emit(CollectionCommand.Append(e))
+      takeE.set(true)
+      tracker.assertEvents(_.mounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, span of "e", sentinel, sentinel))
+    }
+
+    withClue("Remove e: e stays in child.maybe <--'s spot:") {
+      withCollectedAirstreamErrors { errors =>
+        bus.emit(CollectionCommand.Remove(e))
+        assert(errors.isEmpty, s"errors: ${errors.mkString("; ")}")
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, span of "e", sentinel, sentinel))
+    }
+
+    withClue("e still follows child.maybe <--'s lifecycle:") {
+      takeE.set(false)
+      tracker.assertEvents(_.unmounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, emptyCommentNode, sentinel, sentinel))
+    }
+  }
+
+  it("children.command <-- Replace refuses to replace a node that a sibling item in its list took from it") {
+    val tracker = createEventTracker()
+    val e = tracker.createSpan("e")
+    val f = tracker.createSpan("f")
+    tracker.clear()
+    val bus = new EventBus[CollectionCommand[HtmlElement]]
+    val takeE = Var(false)
+    val host = div(
+      children <-- Val(List[Inserter](
+        children.command <-- bus.events,
+        child.maybe <-- takeE.signal.map(if (_) Some(e) else None)
+      ))
+    )
+    mount(host)
+
+    withClue("Append e, then the sibling child.maybe <-- takes e:") {
+      bus.emit(CollectionCommand.Append(e))
+      takeE.set(true)
+      tracker.assertEvents(_.mounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, span of "e", sentinel, sentinel))
+    }
+
+    withClue("Replace(e, f): refused and reported, e stays in child.maybe <--'s spot:") {
+      withCollectedAirstreamErrors { errors =>
+        bus.emit(CollectionCommand.Replace(e, f))
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("old node not found in this inserter"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, span of "e", sentinel, sentinel))
+    }
+
+    withClue("RemoveAll leaves e alone:") {
+      bus.emit(CollectionCommand.RemoveAll)
+      tracker.assertNoEvents.clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, span of "e", sentinel, sentinel))
+    }
+
+    withClue("e still follows child.maybe <--'s lifecycle:") {
+      takeE.set(false)
+      tracker.assertEvents(_.unmounted("e")).clear()
+      expectNode(div.of(sentinel, sentinel, sentinel, sentinel, emptyCommentNode, sentinel, sentinel))
+    }
+  }
+
+  // -- Ownership cycles: an inserter can't be placed inside its own content --
+
+  it("REFERENCE: an element can't be moved into its own descendant") {
+    val tracker = createEventTracker()
+    val y = tracker.createDiv("y")
+    val x = tracker.createDiv("x", y)
+    tracker.clear()
+    val host = div(x)
+    val t = new Toggle(host)
+    mount(t.root)
+    tracker.assertEvents(_.mounted("x"), _.mounted("y")).clear()
+
+    withClue("move x into y: the DOM refuses, and it's reported:") {
+      withCollectedAirstreamErrors { errors =>
+        y.amend(x)
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("HierarchyRequestError"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(host.ref, div.of(div.of("x", div of "y")))
+    }
+
+    withClue("x still follows host's lifecycle:") {
+      t.show.set(false)
+      tracker.assertEvents(_.unmounted("x"), _.unmounted("y")).clear()
+    }
+  }
+
+  it("an inserter can't be moved into an element that it renders") {
+    val tracker = createEventTracker()
+    val y = tracker.createDiv("y")
+    val x = tracker.createDiv("x", y)
+    tracker.clear()
+    val g: Inserter = children <-- Val(List(x))
+    val host = div(g)
+    val t = new Toggle(host)
+    mount(t.root)
+    tracker.assertEvents(_.mounted("x"), _.mounted("y")).clear()
+
+    withClue("move g into y: refused and reported, like for an element:") {
+      withCollectedAirstreamErrors { errors =>
+        y.amend(g)
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("its own content"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(host.ref, div.of(sentinel, div.of("x", div of "y"), sentinel))
+    }
+
+    withClue("g and its content still follow host's lifecycle:") {
+      t.show.set(false)
+      tracker.assertEvents(_.unmounted("x"), _.unmounted("y")).clear()
+      t.show.set(true)
+      tracker.assertEvents(_.mounted("x"), _.mounted("y")).clear()
+    }
+  }
+
+  it("a list can't be rendered by its own item") {
+    val tracker = createEventTracker()
+    val a = tracker.createSpan("a")
+    tracker.clear()
+    val innerItems = Var[List[Inserter]](Nil)
+    val inner: Inserter = children <-- innerItems.signal
+    val outerItems = Var[List[Inserter]](List(a, inner))
+    val outer: Inserter = children <-- outerItems.signal
+    val host = div(outer)
+    val t = new Toggle(host)
+    mount(t.root)
+    tracker.assertEvents(_.mounted("a")).clear()
+    expectNode(host.ref, div.of(sentinel, span of "a", sentinel, sentinel, sentinel))
+
+    withClue("the inner list tries to render the outer list: refused and reported:") {
+      withCollectedAirstreamErrors { errors =>
+        innerItems.set(List(outer))
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("its own content"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(host.ref, div.of(sentinel, span of "a", sentinel, sentinel, sentinel))
+    }
+
+    withClue("the outer list is still live, and follows host's lifecycle:") {
+      outerItems.set(List(a))
+      tracker.assertNoEvents.clear()
+      expectNode(host.ref, div.of(sentinel, span of "a", sentinel))
+      t.show.set(false)
+      tracker.assertEvents(_.unmounted("a")).clear()
+    }
+  }
+
+  it("a list can't be rendered as its own item") {
+    val tracker = createEventTracker()
+    val a = tracker.createSpan("a")
+    tracker.clear()
+    val items = Var[List[Inserter]](List(a))
+    lazy val list: Inserter = children <-- items.signal
+    val host = div(list)
+    val t = new Toggle(host)
+    mount(t.root)
+    tracker.assertEvents(_.mounted("a")).clear()
+
+    withClue("the list tries to render itself: refused and reported:") {
+      withCollectedAirstreamErrors { errors =>
+        items.set(List(a, list))
+        assert(errors.size == 1, s"errors: ${errors.mkString("; ")}")
+        assert(errors.head.getMessage.contains("its own content"), errors.head.getMessage)
+      }
+      tracker.assertNoEvents.clear()
+      expectNode(host.ref, div.of(sentinel, span of "a", sentinel))
+    }
+
+    withClue("the list is still live, and follows host's lifecycle:") {
+      val b = tracker.createSpan("b")
+      items.set(List(b))
+      // #Note: `children <--` places new items before it removes the ones it no longer has.
+      tracker.assertEvents(
+        _.elementCreated("b"),
+        _.mounted("b"),
+        _.unmounted("a")
+      ).clear()
+      expectNode(host.ref, div.of(sentinel, span of "b", sentinel))
+      t.show.set(false)
+      tracker.assertEvents(_.unmounted("b")).clear()
     }
   }
 
