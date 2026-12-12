@@ -38,7 +38,18 @@ trait DomTreeRaw {
     referenceChild: dom.Node
   ): Option[dom.DOMException] = {
     try {
-      parent.insertBefore(newChild = newChild, refChild = referenceChild)
+      // Re-inserting a connected sibling detaches it first, losing focus inside it.
+      val target = parent.asInstanceOf[js.Dynamic]
+      if (
+        (newChild.parentNode eq parent) &&
+        parent.nodeType == dom.Node.ELEMENT_NODE &&
+        js.typeOf(target.moveBefore) == "function" &&
+        isConnected(parent)
+      ) {
+        target.moveBefore(newChild, referenceChild)
+      } else {
+        parent.insertBefore(newChild = newChild, refChild = referenceChild)
+      }
       None
     } catch {
       case JavaScriptException(e: dom.DOMException) => Some(e)
@@ -50,24 +61,10 @@ trait DomTreeRaw {
     newChild: dom.Node,
     referenceChild: dom.Node
   ): Option[dom.DOMException] = {
-    try {
-      val refChild = if (referenceChild.parentNode eq parent) {
-        referenceChild.nextSibling
-      } else {
-        // - In this branch, `referenceChild` is not a child of parent,
-        //   therefore inserting must fail.
-        // - We use `referenceChild` here instead of `referenceChild.nextSibling`
-        //   as a hack, because this `nextSibling` could legitimately be null
-        //   (which would cause `insertBefore` to append instead of throw),
-        // - So we rely on `insertBefore` throwing its DOMException
-        //   instead of emulating this throw ourselves.
-        referenceChild
-      }
-      parent.insertBefore(newChild = newChild, refChild = refChild)
-      None
-    } catch {
-      case JavaScriptException(e: dom.DOMException) => Some(e)
-    }
+    // A foreign reference must still cause a DOM error. Its nextSibling may be
+    // null, which would silently append instead.
+    val refChild = if (referenceChild.parentNode eq parent) referenceChild.nextSibling else referenceChild
+    insertBefore(parent, newChild, refChild)
   }
 
   def replaceChild(
